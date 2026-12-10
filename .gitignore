@@ -1,0 +1,36 @@
+# CERRA downloads, processing products, and run logs
+/grib/
+/tmp/
+/netcdf/
+/logs/
+*.grib
+*.grib1
+*.grib2
+*.grb
+*.grb2
+*.part
+*.nc
+*.nc4
+*.log
+
+# Local PostgreSQL state and database backups
+/pgdata/
+/postgres.log*
+*.dump
+*.backup
+
+# Credentials and machine-local environment files
+.cdsapirc
+.pgpass
+.pg_service.conf
+.netrc
+.env
+.env.*
+*.pem
+*.key
+
+# Python and Conda artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.conda/

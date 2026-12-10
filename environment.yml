@@ -1,0 +1,17 @@
+name: wrf-web
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.12
+  - cdo
+  - python-eccodes
+  - eccodes
+  - cdsapi=0.7
+  - xarray
+  - numpy
+  - scipy
+  - netcdf4
+  - psycopg=3
+  - pyproj
+  - python-dateutil

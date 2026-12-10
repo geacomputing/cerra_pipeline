@@ -1,0 +1,56 @@
+-- Initialize the CERRA tables in an empty PostgreSQL database.
+BEGIN;
+
+CREATE TABLE blocks (
+    id bigserial PRIMARY KEY,
+    start_date date NOT NULL,
+    end_date date NOT NULL CHECK (end_date >= start_date),
+    status text NOT NULL DEFAULT 'PENDING',
+    attempts integer NOT NULL DEFAULT 0,
+    started_at timestamptz,
+    completed_at timestamptz,
+    slurm_job_id bigint,
+    error_message text,
+    UNIQUE (start_date, end_date)
+);
+
+CREATE TABLE downloads (
+    id bigserial PRIMARY KEY,
+    block_id bigint NOT NULL REFERENCES blocks (id),
+    product_type text NOT NULL,
+    cds_request_id text,
+    file_path text,
+    file_size bigint,
+    status text NOT NULL DEFAULT 'PENDING',
+    UNIQUE (block_id, product_type)
+);
+
+CREATE TABLE outputs (
+    id bigserial PRIMARY KEY,
+    block_id bigint NOT NULL REFERENCES blocks (id),
+    file_path text NOT NULL UNIQUE,
+    file_size bigint NOT NULL,
+    validated boolean NOT NULL DEFAULT false,
+    checksum text
+);
+
+CREATE TABLE pipeline_events (
+    id bigserial PRIMARY KEY,
+    block_id bigint NOT NULL REFERENCES blocks (id),
+    step text NOT NULL,
+    status text NOT NULL CHECK (status IN ('STARTED', 'RUNNING', 'COMPLETED', 'FAILED')),
+    variable text,
+    progress numeric(5,2) CHECK (progress BETWEEN 0 AND 100),
+    attempt integer NOT NULL DEFAULT 1,
+    slurm_job_id bigint,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    completed_at timestamptz,
+    duration_seconds double precision,
+    message text,
+    error_message text
+);
+
+CREATE INDEX idx_events_block ON pipeline_events (block_id);
+CREATE INDEX idx_events_started ON pipeline_events (started_at);
+
+COMMIT;

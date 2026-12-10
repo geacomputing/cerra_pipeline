@@ -1,0 +1,80 @@
+"""Verify published CERRA outputs and clean up their source downloads.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from database import connect, start_step, fail_step
+
+CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
+
+
+def cleanup_block(block_id, config, dry_run=False):
+    """Verify the published file and remove tracked GRIBs when cleanup is enabled."""
+    root = (CONFIG.parent / config['paths']['root']).resolve()
+    folder = root / config['paths']['grib'] / f'block_{block_id:06d}'
+    # Read the block, its validated output record, and the original download inventory.
+    with connect() as conn:
+        block = conn.execute('SELECT start_date,end_date,status FROM blocks WHERE id=%s', (block_id,)).fetchone()
+        outputs = conn.execute('SELECT file_path,file_size,checksum FROM outputs WHERE block_id=%s AND validated=TRUE', (block_id,)).fetchall()
+        downloads = conn.execute('SELECT file_path,status FROM downloads WHERE block_id=%s', (block_id,)).fetchall()
+    if not block or block[2] not in ('VALIDATED','CLEANING'):
+        raise RuntimeError(f'Block not ready: {block}')
+    start,end,_ = block
+    target = root / config['paths']['output'] / f'cerra_{start:%Y%m%d}_{end:%Y%m%d}.nc'
+    # Require a single validated output at the expected date-based path.
+    if len(outputs) != 1 or Path(outputs[0][0]).resolve() != target.resolve():
+        raise RuntimeError('Missing or ambiguous validated output')
+    _, size, checksum = outputs[0]
+    if not target.is_file() or target.stat().st_size != size or not checksum:
+        raise RuntimeError('Output missing or size/checksum metadata invalid')
+    # Recompute the digest before deleting any source data. Stream large files in chunks.
+    h = hashlib.sha256()
+    with target.open('rb') as f:
+        for chunk in iter(lambda: f.read(8*1024*1024), b''):
+            h.update(chunk)
+    if h.hexdigest() != checksum:
+        raise RuntimeError('Output checksum mismatch')
+    # Restrict cleanup to tracked GRIB files inside this block’s download directory.
+    paths = []
+    for filename,status in downloads:
+        if status not in ('COMPLETED','DELETED') or not filename:
+            raise RuntimeError('Unexpected download record')
+        path = Path(filename)
+        if path.is_symlink() or path.resolve().parent != folder.resolve() or path.suffix != '.grib':
+            raise RuntimeError(f'Unsafe cleanup path: {path}')
+        paths.append(path)
+    if not paths:
+        raise RuntimeError('No download records')
+    # Show which files would be kept or deleted, including during a dry run.
+    enabled = config['execution']['delete_grib_after_validation']
+    for path in paths:
+        print(f'{"DELETE" if enabled else "KEEP"}: {path}', flush=True)
+    if dry_run:
+        return
+    event = start_step(block_id,'CLEANING')
+    try:
+        if enabled:
+            for path in paths:
+                # Allow missing source files so interrupted cleanup can resume.
+                path.unlink(missing_ok=True)
+                with connect() as conn:
+                    conn.execute("UPDATE downloads SET status='DELETED' WHERE block_id=%s AND file_path=%s", (block_id,str(path)))
+        # Commit stage completion and block completion together.
+        with connect() as conn:
+            conn.execute("UPDATE pipeline_events SET status='COMPLETED',completed_at=NOW(),progress=100,duration_seconds=EXTRACT(EPOCH FROM NOW()-started_at) WHERE id=%s", (event,))
+            conn.execute("UPDATE blocks SET status='COMPLETED',completed_at=NOW(),error_message=NULL WHERE id=%s", (block_id,))
+    except Exception as exc:
+        fail_step(event,exc)
+        raise
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--block-id',type=int,required=True)
+    parser.add_argument('--dry-run',action='store_true')
+    args = parser.parse_args()
+    cleanup_block(args.block_id,json.loads(CONFIG.read_text()),args.dry_run)

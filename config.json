@@ -1,0 +1,110 @@
+{
+  "period": {
+    "start_date": "2026-08-01",
+    "end_date": "2026-08-31",
+    "end_date_inclusive": true,
+    "block_size": 1,
+    "block_unit": "weeks"
+  },
+  "domain": {
+    "west": 19.5,
+    "east": 37.0,
+    "south": 30.5,
+    "north": 37.5,
+    "resolution_degrees": 0.05,
+    "target_crs": "EPSG:4326",
+    "subset_after_download": true
+  },
+  "cds": {
+    "dataset": "reanalysis-cerra-single-levels",
+    "data_type": "reanalysis",
+    "format": "grib",
+    "analysis_hours_utc": ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00"],
+    "forecast_lead_hours": [1, 2, 3],
+    "previous_day_forecast_hour": "21:00",
+    "download_previous_day_forecast": true,
+    "state_variables": {
+      "10m_wind_speed": "si10",
+      "10m_wind_direction": "wdir10",
+      "2m_temperature": "t2m",
+      "2m_relative_humidity": "r2",
+      "surface_pressure": "sp",
+      "skin_temperature": "skt"
+    },
+    "accumulated_variables": {
+      "surface_solar_radiation_downwards": "ssrd",
+      "surface_thermal_radiation_downwards": "strd",
+      "surface_net_solar_radiation": "ssr",
+      "surface_net_thermal_radiation": "str",
+      "surface_latent_heat_flux": "slhf",
+      "surface_sensible_heat_flux": "sshf",
+      "momentum_flux_at_the_surface_u_component": "ewss",
+      "momentum_flux_at_the_surface_v_component": "nsss",
+      "total_precipitation": "tp",
+      "evaporation": "eva"
+    }
+  },
+  "processing": {
+    "interpolation": "linear",
+    "circular_variables": ["wdir10"],
+    "state_forecast_lead_hours": [1, 2],
+    "prefer_analysis": true,
+    "deaccumulate": true,
+    "convert_accumulations_to_hourly_rates": true,
+    "accumulation_interval_seconds": 3600,
+    "flux_timestamp": "interval_end",
+    "output_frequency_hours": 1,
+    "output_format": "NETCDF4",
+    "compression_level": 4,
+    "output_dtype": "float32",
+    "preserve_native_temperature_units": true
+  },
+  "database": {
+    "host": "172.30.1.202",
+    "port": 5433,
+    "dbname": "cerra",
+    "connect_timeout": 10,
+    "authentication": "pgpass"
+  },
+  "paths": {
+    "root": ".",
+    "grib": "grib",
+    "temporary": "tmp",
+    "output": "netcdf",
+    "logs": "logs"
+  },
+  "slurm": {
+    "account": "climate",
+    "partition": "milan",
+    "cpus_per_task": 4,
+    "memory": "16G",
+    "time": "03:00:00",
+    "conda_environment": "wrf-web",
+    "parallel_blocks": 1
+  },
+  "execution": {
+    "resume": true,
+    "max_attempts": 3,
+    "retry_delay_seconds": 300,
+    "stop_on_failure": true,
+    "minimum_free_space_gb": 10,
+    "delete_grib_after_validation": true,
+    "retain_failed_block_files": true
+  },
+  "validation": {
+    "check_grib_readability": true,
+    "check_expected_variables": true,
+    "check_hourly_time_axis": true,
+    "check_duplicate_timestamps": true,
+    "check_target_grid": true,
+    "check_netcdf_readability": true,
+    "checksum_algorithm": "sha256"
+  },
+  "logging": {
+    "level": "INFO",
+    "database_events": true,
+    "commit_each_event": true,
+    "log_each_variable": true,
+    "progress_update_interval_seconds": 30
+  }
+}
