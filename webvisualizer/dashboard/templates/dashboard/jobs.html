@@ -1,0 +1,20 @@
+{% load dashboard_format %}
+<h3>{{ heading }}</h3>
+{% if jobs %}
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Job ID</th><th>State</th><th>Start</th><th>Queue reason or node</th></tr></thead>
+    <tbody>
+    {% for job in jobs %}
+    <tr><td>{{ job.id }}</td><td>{{ job.state }}</td><td>{{ job.start|slurm_time }}</td><td>{{ job.reason }}</td></tr>
+    <tr><td colspan="4"><small>{{ job.account }} / {{ job.partition }} · {{ job.cpus }} CPU · {{ job.memory }} · limit {{ job.limit }}</small></td></tr>
+    {% if job.history.end and job.history.end != "Unknown" %}
+    <tr><td colspan="4"><small>Last accounting record · {{ job.history.state }} · ended {{ job.history.end|slurm_time }} · exit {{ job.history.exit_code }}</small></td></tr>
+    {% endif %}
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="muted">No matching jobs in the queue snapshot.</p>
+{% endif %}

@@ -1,0 +1,89 @@
+{% load dashboard_format %}
+{{ snapshot.configuration.domain|json_script:"domain-config" }}
+<section class="panel">
+  <h2>Slurm and dispatcher</h2>
+  {% for schedule in snapshot.dispatcher_schedules %}
+  <p>Schedule <code>{{ schedule.cron }}</code> · Slurm controller time</p>
+  <p class="muted">{{ schedule.options.account }} / {{ schedule.options.partition }} · {{ schedule.options.cpus_per_task }} CPU · {{ schedule.options.mem }} · limit {{ schedule.options.time }}</p>
+  {% if schedule.options.output %}<p class="muted path">{{ schedule.options.output }}</p>{% endif %}
+  {% empty %}
+  <p>{% if snapshot.dispatcher_schedules == None %}Dispatcher schedule unavailable.{% else %}No matching dispatcher entry in scrontab.{% endif %}</p>
+  {% endfor %}
+  {% include "dashboard/jobs.html" with jobs=snapshot.dispatcher_jobs heading="Dispatcher jobs" %}
+  {% include "dashboard/jobs.html" with jobs=snapshot.worker_jobs heading="Worker jobs" %}
+  {% with worker=snapshot.configuration.slurm %}
+  {% if worker %}
+  <p class="muted">Worker defaults: {{ worker.account }} / {{ worker.partition }} · {{ worker.cpus_per_task }} CPU · {{ worker.memory }} · {{ worker.time }}{% if worker.adaptive_time %} base limit (adaptive){% endif %}</p>
+  {% endif %}
+  {% endwith %}
+</section>
+
+<section class="panel">
+  <h2>Storage</h2>
+  {% for fs in snapshot.filesystems %}
+  <p><strong>{{ fs.free|filesizeformat }}</strong> free · {{ fs.used|filesizeformat }} used of {{ fs.total|filesizeformat }}</p>
+  <ul class="paths muted">{% for name, path in fs.directories.items %}<li>{{ name }} · {{ path }}</li>{% endfor %}</ul>
+  {% empty %}<p>Filesystem usage unavailable.</p>{% endfor %}
+  {% with data=snapshot.pipeline projection=snapshot.storage_estimate %}
+  <dl class="facts">
+    {% if data %}
+    <div><dt>Validated NetCDF ({{ data.outputs.files }} files)</dt><dd>{{ data.outputs.bytes|filesizeformat }}</dd></div>
+    <div><dt>Tracked GRIBs retained ({{ data.downloads.retained_files }} files)</dt><dd>{{ data.downloads.retained_bytes|filesizeformat }}</dd></div>
+    <div><dt>GRIBs recorded as deleted</dt><dd>{{ data.downloads.deleted_files }}</dd></div>
+    {% endif %}
+    <div><dt>Final dataset storage</dt><dd>{% if projection %}{{ projection.bytes|filesizeformat }}{% else %}Unavailable{% endif %}</dd></div>
+  </dl>
+  {% if projection %}<p class="muted">{{ projection.basis }}.</p>{% endif %}
+  {% endwith %}
+</section>
+
+{% with data=snapshot.pipeline %}
+{% if data %}
+<section class="panel">
+  <details id="blocks">
+    <summary>Block and job details</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Block</th><th>Dates</th><th>Block duration</th><th>Pipeline status</th><th>Attempts</th><th>Job ID</th><th>Slurm state</th><th>Processing time</th><th>Requested walltime</th></tr></thead>
+        <tbody>
+        {% for block in data.blocks %}
+        <tr><td>{{ block.id }}</td><td>{{ block.start_date|date:"Y-m-d" }} to {{ block.end_date|date:"Y-m-d" }}</td>
+          <td>{{ block|block_span }}</td>
+          <td>{{ block.status }}{% if block.error_message %}<br><small>{{ block.error_message }}</small>{% endif %}</td>
+          <td>{{ block.attempts }}</td><td>{{ block.slurm_job_id|default_if_none:"—" }}</td><td>{{ block.job.state|default:"—" }}</td>
+          <td>{{ block.processing_seconds|duration }}</td><td>{{ block.requested_walltime_seconds|duration }}</td></tr>
+        {% empty %}<tr><td colspan="9">No registered blocks.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  <details id="stages">
+    <summary>Stage statistics</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Stage</th><th>Status</th><th>Events</th><th>Average time</th></tr></thead>
+        <tbody>
+        {% for stage in data.stages %}
+        <tr><td>{{ stage.step }}</td><td>{{ stage.status }}</td><td>{{ stage.count }}</td><td>{{ stage.average_seconds|duration }}</td></tr>
+        {% empty %}<tr><td colspan="4">No recorded events.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</section>
+{% endif %}
+{% endwith %}
+
+<section class="panel">
+  <details id="configuration">
+    <summary>Pipeline configuration</summary>
+    {% for name, parameters in snapshot.configuration.items %}
+    <h3>{{ name|title }}</h3>
+    <dl class="facts">
+      {% for key, value in parameters.items %}
+      <div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>
+      {% endfor %}
+    </dl>
+    {% empty %}<p>Configuration unavailable.</p>{% endfor %}
+  </details>
+</section>

@@ -1,0 +1,58 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CERRA Pipeline Monitor</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="{% static 'dashboard/style.css' %}">
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/proj4@2.15.0/dist/proj4.js"
+          integrity="sha256-XHPycZsMM8jY5wn8PXEFazliPV+RgvsGp7jlFzz9hlE=" crossorigin=""></script>
+  <script defer src="{% static 'dashboard/dashboard.js' %}"></script>
+</head>
+<body>
+  <header class="page-header">
+    <h1>CERRA Pipeline Monitor</h1>
+    <a href="{% url 'snapshot' %}">JSON API</a>
+  </header>
+  <main>
+    <div>
+    <section class="panel map-panel" aria-labelledby="map-heading">
+      <h2 id="map-heading">Processing domain</h2>
+      {{ snapshot.native_grid|json_script:"native-grid" }}
+      <div id="map" data-basemap="{% url 'basemap' %}"
+           aria-label="Interactive map of the CERRA processing domain"></div>
+      <div class="map-controls" aria-label="Map legend and controls">
+        <button id="fit-native" type="button" disabled><span class="swatch-native" aria-hidden="true"></span> Native CERRA · 5.5 km</button>
+        <button id="fit-output" type="button" disabled><span class="swatch-output" aria-hidden="true"></span> Output domain</button>
+        {% if snapshot.dataset_id %}
+        <a class="dataset-link" href="https://cds.climate.copernicus.eu/datasets/{{ snapshot.dataset_id|urlencode:'' }}?tab=overview"
+           target="_blank" rel="noopener noreferrer">Dataset on CDS <span aria-hidden="true">↗</span></a>
+        {% endif %}
+      </div>
+      <p id="map-message" class="muted" hidden></p>
+      <p id="basemap-message" class="muted" hidden>Country boundaries could not be loaded.</p>
+      <dl class="facts">
+        {% with domain=snapshot.configuration.domain %}
+        <div><dt>Latitude</dt><dd id="latitude">{{ domain.south|default_if_none:"—" }}° to {{ domain.north|default_if_none:"—" }}°</dd></div>
+        <div><dt>Longitude</dt><dd id="longitude">{{ domain.west|default_if_none:"—" }}° to {{ domain.east|default_if_none:"—" }}°</dd></div>
+        <div><dt>Resolution</dt><dd id="resolution">{{ domain.resolution_degrees }}°</dd></div>
+        <div><dt>Output coordinate system</dt><dd id="crs">{{ domain.target_crs }}</dd></div>
+        {% endwith %}
+        <div><dt>Map projection</dt><dd>{{ snapshot.native_grid.properties.projection }}</dd></div>
+        <div><dt>Cursor (lat, lon)</dt><dd id="map-position">—</dd></div>
+      </dl>
+    </section>
+      <p id="refresh-error" class="notice" role="status" hidden></p>
+      {% include "dashboard/progress.html" %}
+    </div>
+    <section id="monitor" data-url="{% url 'monitor' %}" aria-label="Pipeline monitoring">
+        {% include "dashboard/monitor.html" %}
+    </section>
+  </main>
+</body>
+</html>

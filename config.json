@@ -96,7 +96,7 @@
     "max_attempts": 3,
     "retry_delay_seconds": 300,
     "stop_on_failure": true,
-    "minimum_free_space_gb": 10,
+    "minimum_free_space_gb": 20,
     "delete_grib_after_validation": true,
     "retain_failed_block_files": true
   },

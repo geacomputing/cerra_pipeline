@@ -1,0 +1,29 @@
+{% load dashboard_format %}
+<section class="panel" id="block-progress">
+  <div class="section-header">
+    <h2>Block progress</h2>
+    <small>Updated {{ snapshot.updated_at|date:"H:i:s T" }} · every 30 s</small>
+  </div>
+  {% if snapshot.errors %}<p class="notice">Unavailable: {{ snapshot.errors|join:", " }}.</p>{% endif %}
+  {% with data=snapshot.pipeline stats=snapshot.pipeline.summary %}
+  {% if data %}
+  <dl class="metrics">
+    <div class="metric metric-total"><dt>Total</dt><dd>{{ stats.total }}</dd></div>
+    <div class="metric metric-completed"><dt>Completed</dt><dd>{{ stats.completed }}</dd></div>
+    <div class="metric metric-pending"><dt>Pending</dt><dd>{{ stats.pending }}</dd></div>
+    <div class="metric metric-running"><dt>Running</dt><dd>{{ stats.running }}</dd></div>
+    <div class="metric metric-failed"><dt>Failed</dt><dd>{{ stats.failed }}</dd></div>
+  </dl>
+  <label for="progress">{{ stats.completed }} of {{ stats.total }} blocks completed ({{ stats.percent }}%)</label>
+  <progress id="progress" max="100" value="{{ stats.percent }}"></progress>
+  <dl class="facts">
+    <div><dt>Average processing time per block</dt><dd>{{ stats.average_seconds|duration }}</dd></div>
+    <div><dt>Average requested Slurm walltime</dt><dd>{{ stats.average_walltime_seconds|duration }}</dd></div>
+    <div><dt>Estimated remaining processing time</dt><dd>{{ stats.remaining_seconds|duration }}</dd></div>
+  </dl>
+  <p class="muted">Completed block samples: {{ stats.samples }} for processing time and {{ stats.walltime_samples }} for Slurm walltime. Queue delays are excluded from processing estimates.</p>
+  {% else %}
+  <p>Block counts and timing require a PostgreSQL snapshot.</p>
+  {% endif %}
+  {% endwith %}
+</section>
