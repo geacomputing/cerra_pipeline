@@ -44,6 +44,8 @@ You need Conda, the Slurm client commands, and a PostgreSQL client (`psql`).
 
 ## Run and monitor
 
+Each `dispatch.sh` invocation, including a dry run, checks the managed PostgreSQL endpoint before running the dispatcher. If the server is stopped, the launcher starts the existing `pgdata` on `front02` and waits for it to accept connections. Launches from other nodes use strict SSH host-key verification and the dedicated `~/.ssh/cerra_postgres_recovery` key. The key is authorized on `front02` with a forced `dispatch.sh --ensure-postgres` command as the database owner. The recovery settings are under `database.managed_server` in `config.json`. Set that field to `null` for an independently managed database. A `PGHOST` or `PGPORT` override that selects a different endpoint bypasses automatic startup.
+
 From the checkout, initialize the configured blocks, preview the next submission, and then submit it:
 
 ```bash

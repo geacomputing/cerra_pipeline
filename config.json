@@ -64,7 +64,15 @@
     "port": 5433,
     "dbname": "cerra",
     "connect_timeout": 10,
-    "authentication": "pgpass"
+    "authentication": "pgpass",
+    "managed_server": {
+      "node": "front02",
+      "host": "172.30.1.202",
+      "port": 5433,
+      "pg_ctl": "/nvme/h/buildsets/cascadelake_r97/software/PostgreSQL/17.5-GCCcore-14.3.0/bin/pg_ctl",
+      "data_directory": "pgdata",
+      "log_file": "postgres.log"
+    }
   },
   "paths": {
     "root": ".",

@@ -10,6 +10,9 @@ import shlex
 import subprocess
 from collections import Counter
 from pathlib import Path
+
+from psycopg import OperationalError
+
 from database import connect
 from walltime import estimate_walltime
 
@@ -125,4 +128,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.apply and args.dry_run:
         parser.error('Choose --apply or --dry-run')
-    dispatch(json.loads(CONFIG.read_text()), dry_run=not args.apply)
+    try:
+        dispatch(json.loads(CONFIG.read_text()), dry_run=not args.apply)
+    except OperationalError as exc:
+        raise SystemExit(
+            "PostgreSQL operation failed. Check that the configured server is running and reachable.\n"
+            f"{exc}"
+        ) from exc
