@@ -2,6 +2,15 @@
 {{ snapshot.configuration.domain|json_script:"domain-config" }}
 <section class="panel">
   <h2>Slurm and dispatcher</h2>
+  {% with attempt=snapshot.dispatcher_attempt %}
+  <h3>Latest dispatch attempt</h3>
+  {% if attempt %}
+  <p><time datetime="{{ attempt.started_at|date:'c' }}">{{ attempt.started_at|date:"Y-m-d H:i:s T" }}</time>
+    · {{ attempt.status }}{% if attempt.job_id %} · Job {{ attempt.job_id }}{% endif %}</p>
+  {% else %}
+  <p>No dispatch attempt recorded.</p>
+  {% endif %}
+  {% endwith %}
   {% for schedule in snapshot.dispatcher_schedules %}
   <p>Schedule <code>{{ schedule.cron }}</code> · Slurm controller time</p>
   <p class="muted">{{ schedule.options.account }} / {{ schedule.options.partition }} · {{ schedule.options.cpus_per_task }} CPU · {{ schedule.options.mem }} · limit {{ schedule.options.time }}</p>

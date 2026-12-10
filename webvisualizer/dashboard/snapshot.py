@@ -4,7 +4,7 @@ import re
 import shutil
 import subprocess
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from statistics import mean
 
 import psycopg
@@ -111,11 +111,50 @@ def block_statistics(blocks, parallel_blocks):
     }
 
 
+def latest_dispatch_attempt(config):
+    root = settings.CONFIG_PATH.resolve().parent / config["paths"]["root"]
+    path = root / config["paths"]["logs"] / "dispatcher_systemd.log"
+    try:
+        with path.open("rb") as log:
+            log.seek(max(0, log.seek(0, 2) - 65536))
+            contents = log.read().decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+
+    starts = list(re.finditer(r"^CERRA dispatch started (\S+)$", contents, re.MULTILINE))
+    if not starts:
+        return None
+    start = starts[-1]
+    output = contents[start.end():]
+    submitted = re.search(r"^Submitted job (\d+)$", output, re.MULTILINE)
+    finished = re.search(r"^CERRA dispatch finished (\S+)$", output, re.MULTILINE)
+    if finished and finished[1] != "success":
+        status = "Dispatcher failed"
+    elif submitted:
+        status = "Submitted"
+    elif "CERRA job already queued or active:" in output:
+        status = "Skipped submission because a CERRA job was already queued or active"
+    elif "All blocks completed" in output:
+        status = "All blocks completed"
+    elif re.search(r"^BLOCKED:", output, re.MULTILINE):
+        status = "Blocked pending manual reconciliation"
+    elif "Another dispatcher is active" in output:
+        status = "Skipped submission because another dispatcher was active"
+    else:
+        status = "Finished" if finished else "In progress"
+    return {
+        "started_at": datetime.fromisoformat(start[1]),
+        "status": status,
+        "job_id": submitted[1] if submitted else None,
+    }
+
+
 def build_snapshot():
     errors = []
     config = available("Pipeline configuration", lambda: json.loads(settings.CONFIG_PATH.read_text()), errors)
     data = available("PostgreSQL", lambda: postgres.read_pipeline(config["database"]), errors) if config else None
     queue = available("Slurm queue", slurm.queue, errors, {})
+    attempt = available("Dispatcher attempt", lambda: latest_dispatch_attempt(config), errors) if config else None
     schedules = available("Dispatcher schedule", slurm.schedule, errors)
     names = {entry["options"].get("job_name", "cerra_dispatcher") for entry in schedules or []}
     names.add("cerra_dispatcher")
@@ -144,6 +183,7 @@ def build_snapshot():
         "filesystems": available("Disk usage", lambda: filesystems(config), errors, []) if config else [],
         "storage_estimate": storage_estimate(config, data) if config else None,
         "dispatcher_schedules": schedules,
+        "dispatcher_attempt": attempt,
         "dispatcher_jobs": dispatchers,
         "worker_jobs": workers,
     }
