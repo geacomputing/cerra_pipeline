@@ -213,7 +213,7 @@ def complete_block(block_id):
 
 
 def get_next_block(max_attempts=3):
-    """Fetch the earliest pending or failed block below the attempt limit."""
+    """Fetch the newest pending or failed block below the attempt limit."""
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute("""
@@ -221,7 +221,7 @@ def get_next_block(max_attempts=3):
                 FROM blocks
                 WHERE status IN ('PENDING', 'FAILED')
                   AND attempts < %s
-                ORDER BY start_date
+                ORDER BY start_date DESC, id DESC
                 LIMIT 1
             """, (max_attempts,))
 

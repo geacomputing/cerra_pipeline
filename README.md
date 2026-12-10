@@ -52,7 +52,7 @@ python pipeline_python/initialize_blocks.py --apply
 ./dispatch.sh --apply
 ```
 
-The dispatcher checks the controller and partition, checks for an existing pipeline job, and submits one block at a time. Run it again after a block completes to pick up the next block. A failed block needs reconciliation before the dispatcher proceeds. Changing dates or block size requires reviewing the existing database block ranges before initializing the new plan. Settings such as the Slurm wall time are read from JSON at submission.
+The dispatcher checks the controller and partition, checks for an existing pipeline job, and submits one block at a time, starting with the newest and working back toward the oldest. Run it again after a block completes to pick up the next block. A failed block needs reconciliation before the dispatcher proceeds. Changing dates or block size requires reviewing the existing database block ranges before initializing the new plan. Settings such as the Slurm wall time are read from JSON at submission.
 
 Use `logs/cerra_<jobid>.out` and `logs/cerra_<jobid>.err` for details from the worker. Use `sacct -j <jobid> -X -o JobID,State,Elapsed,Timelimit` for Slurm timing and `psql -X -f block_timings.sql` for database stage and block timing.
 

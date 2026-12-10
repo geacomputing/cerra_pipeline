@@ -102,7 +102,7 @@ def estimate_walltime(conn, config, start, end, status):
 
 
 def main():
-    """Print the live wall-time estimate for the earliest unfinished block."""
+    """Print the live wall-time estimate for the newest unfinished block."""
     config = json.loads(CONFIG.read_text())
     with connect() as conn:
         # This preview reads PostgreSQL only. It also works while Slurm is down.
@@ -110,7 +110,7 @@ def main():
         block = conn.execute("""
             SELECT id, start_date, end_date, status
             FROM blocks WHERE status <> 'COMPLETED'
-            ORDER BY start_date, id LIMIT 1
+            ORDER BY start_date DESC, id DESC LIMIT 1
         """).fetchone()
         if block is None:
             print('No unfinished blocks')

@@ -53,7 +53,7 @@ def check_slurm_health(partition):
 
 
 def dispatch(config, dry_run=False):
-    """Preview or submit the earliest unfinished block under a dispatcher lock."""
+    """Preview or submit the newest unfinished block under a dispatcher lock."""
     root = (CONFIG.parent / config['paths']['root']).resolve()
     slurm = config['slurm']
     if slurm['parallel_blocks'] != 1:
@@ -69,11 +69,11 @@ def dispatch(config, dry_run=False):
         if queue:
             print('CERRA job already queued or active:\n' + queue)
             return
-        # Inspect the earliest unfinished block first to preserve chronological processing.
+        # Process the newest unfinished block first and work backward through the dates.
         block = conn.execute("""
             SELECT id, status, attempts, start_date, end_date
             FROM blocks WHERE status <> 'COMPLETED'
-            ORDER BY start_date, id LIMIT 1
+            ORDER BY start_date DESC, id DESC LIMIT 1
         """).fetchone()
         if block is None:
             print('All blocks completed')
