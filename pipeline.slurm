@@ -8,11 +8,15 @@
 #SBATCH --output=logs/cerra_%j.out
 #SBATCH --error=logs/cerra_%j.err
 
+# Run one CERRA block on a compute node.
+# Marco Miani - The Cyprus Institute - 2026
+# The dispatcher overrides the resource and log defaults above at submission.
 set -euo pipefail
 
+# Slurm may copy this script to its spool directory. Use the original submit directory.
 cd "${SLURM_SUBMIT_DIR:?Submit from the project directory}"
 
-# HPC modules
+# Select the cluster CDO module. An empty override uses the Conda tools.
 cdo_module=${CERRA_CDO_MODULE-CDO/2.0.6-gompi-2022a}
 if [[ -n "$cdo_module" ]]; then
     module purge
@@ -20,16 +24,16 @@ if [[ -n "$cdo_module" ]]; then
     module list
 fi
 
-# Python environment
+# Use the environment supplied by the dispatcher or read JSON for a direct submission.
 conda_env=${2:-$(python3 -c 'import json; print(json.load(open("config.json"))["slurm"]["conda_environment"])')}
 conda_base=$("${CONDA_EXE:-conda}" info --base)
 source "$conda_base/etc/profile.d/conda.sh"
 conda activate "$conda_env"
 
-# Block ID
+# The first batch argument identifies the block to read from PostgreSQL.
 BLOCK_ID="${1:?Missing block ID}"
 
-# Environment diagnostics
+# Record the compute-node identity and start time for troubleshooting.
 echo "Job ID: $SLURM_JOB_ID"
 echo "Block ID: $BLOCK_ID"
 echo "Hostname: $(hostname)"
@@ -39,9 +43,10 @@ echo "Start: $(date)"
 cdo -s -output -const,1,r1x1
 grib_ls -V
 
+# Check the worker's Python dependencies before it records a block attempt.
 python -c "import cdsapi, eccodes, xarray, numpy, scipy, netCDF4, psycopg, pyproj; print('All Python dependencies OK')"
 
-# Run pipeline
+# Run all remaining stages for this block, using its recorded checkpoint.
 python -u pipeline_python/pipeline.py \
     --block-id "$BLOCK_ID"
 

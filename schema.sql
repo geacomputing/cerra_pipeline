@@ -1,6 +1,8 @@
 -- Initialize the CERRA tables in an empty PostgreSQL database.
+-- Marco Miani - The Cyprus Institute - 2026
 BEGIN;
 
+-- A date range identifies a block. Keep its current state and latest job ID here.
 CREATE TABLE blocks (
     id bigserial PRIMARY KEY,
     start_date date NOT NULL,
@@ -14,6 +16,7 @@ CREATE TABLE blocks (
     UNIQUE (start_date, end_date)
 );
 
+-- One row per CDS request within a block, including its local GRIB destination.
 CREATE TABLE downloads (
     id bigserial PRIMARY KEY,
     block_id bigint NOT NULL REFERENCES blocks (id),
@@ -25,6 +28,7 @@ CREATE TABLE downloads (
     UNIQUE (block_id, product_type)
 );
 
+-- Published files carry validation metadata and a checksum for safe cleanup.
 CREATE TABLE outputs (
     id bigserial PRIMARY KEY,
     block_id bigint NOT NULL REFERENCES blocks (id),
@@ -34,6 +38,7 @@ CREATE TABLE outputs (
     checksum text
 );
 
+-- Stage history tracks attempts, timing, and Slurm job IDs separately from block state.
 CREATE TABLE pipeline_events (
     id bigserial PRIMARY KEY,
     block_id bigint NOT NULL REFERENCES blocks (id),
@@ -50,6 +55,7 @@ CREATE TABLE pipeline_events (
     error_message text
 );
 
+-- Support lookups by block and scans ordered by event start time.
 CREATE INDEX idx_events_block ON pipeline_events (block_id);
 CREATE INDEX idx_events_started ON pipeline_events (started_at);
 

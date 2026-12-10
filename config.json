@@ -79,6 +79,7 @@
     "cpus_per_task": 4,
     "memory": "16G",
     "time": "03:00:00",
+    "adaptive_time": true,
     "conda_environment": "wrf-web",
     "parallel_blocks": 1
   },

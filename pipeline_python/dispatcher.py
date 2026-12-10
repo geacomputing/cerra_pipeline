@@ -11,6 +11,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 from database import connect
+from walltime import estimate_walltime
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
 JOB_NAME = 'cerra_pipeline'
@@ -69,11 +70,15 @@ def dispatch(config, dry_run=False):
             print('CERRA job already queued or active:\n' + queue)
             return
         # Inspect the earliest unfinished block first to preserve chronological processing.
-        rows = conn.execute("SELECT id,status,attempts FROM blocks WHERE status <> 'COMPLETED' ORDER BY start_date,id").fetchall()
-        if not rows:
+        block = conn.execute("""
+            SELECT id, status, attempts, start_date, end_date
+            FROM blocks WHERE status <> 'COMPLETED'
+            ORDER BY start_date, id LIMIT 1
+        """).fetchone()
+        if block is None:
             print('All blocks completed')
             return
-        block_id, status, attempts = rows[0]
+        block_id, status, attempts, start, end = block
         if status not in READY or (status == 'PENDING' and attempts >= config['execution']['max_attempts']):
             print(f'BLOCKED: block {block_id}, status={status}, attempts={attempts}; manual reconciliation required')
             return
@@ -85,11 +90,13 @@ def dispatch(config, dry_run=False):
         # Never submit the old download-only batch script.
         script = CONFIG.parent / 'pipeline.slurm'
         logs = root / config['paths']['logs']
+        walltime, basis = estimate_walltime(conn, config, start, end, status)
+        print(f'Slurm wall time: {walltime} ({basis})', flush=True)
         cmd = [
             'sbatch', '--parsable', '--job-name=' + JOB_NAME,
             '--account=' + slurm['account'], '--partition=' + slurm['partition'],
             '--cpus-per-task=' + str(slurm['cpus_per_task']),
-            '--mem=' + slurm['memory'], '--time=' + slurm['time'],
+            '--mem=' + slurm['memory'], '--time=' + walltime,
             '--output=' + str(logs / 'cerra_%j.out'),
             '--error=' + str(logs / 'cerra_%j.err'),
             str(script), str(block_id), slurm['conda_environment'],

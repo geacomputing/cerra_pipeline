@@ -6,12 +6,13 @@ Marco Miani - The Cyprus Institute - 2026
 import argparse
 import json
 from pathlib import Path
-from database import connect
+from database import connect, log_event
 from download_cerra import download_block, get_block
 from process_cerra import interpolate_block
 from merge_cerra import merge_block
 from validate_cerra import validate_block
 from cleanup_cerra import cleanup_block
+from walltime import workload_signature
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
 
@@ -38,6 +39,9 @@ def run_pipeline(block_id, config, dry_run=False):
                 raise RuntimeError('FAILED block requires reconciliation before retry')
             if status not in stages:
                 raise RuntimeError(f'Block {block_id} is in active or unknown state: {status}')
+            # Tag full runs so future estimates can match their worker and data settings.
+            if status == 'PENDING' and not dry_run:
+                log_event(block_id, 'WALLTIME_WORKLOAD', 'COMPLETED', workload_signature(config))
             # Each recorded checkpoint indexes the first stage that still needs to run.
             plan = [
                 ('Download', lambda: download_block(block_id, config), 'DOWNLOADED'),

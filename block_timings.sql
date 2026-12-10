@@ -1,3 +1,6 @@
+-- CERRA block and stage timing report.
+-- Marco Miani - The Cyprus Institute - 2026
+-- Incomplete blocks may have a start timestamp and no elapsed total yet.
 -- Wall time from the recorded block start through cleanup.
 SELECT id, start_date, end_date, status, slurm_job_id,
        started_at, completed_at,

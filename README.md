@@ -56,6 +56,8 @@ The dispatcher checks the controller and partition, checks for an existing pipel
 
 Use `logs/cerra_<jobid>.out` and `logs/cerra_<jobid>.err` for details from the worker. Use `sacct -j <jobid> -X -o JobID,State,Elapsed,Timelimit` for Slurm timing and `psql -X -f block_timings.sql` for database stage and block timing.
 
+With `slurm.adaptive_time` enabled, the dispatcher starts at `slurm.time` (three hours in the example) and estimates subsequent limits from the elapsed times of up to five recent comparable completed blocks. It scales CDS time by request and GRIB message counts and remaining pipeline time by block length. It takes the highest estimate, adds 30% plus 15 minutes for variability and startup, and rounds up to the next 15-minute boundary. Runs from before workload tagging can supply initial history. Resumed blocks use the configured time. Set `slurm.adaptive_time` to `false` to use a fixed limit.
+
 The first end-to-end run is still pending. An earlier CDS request for the previous evening’s forecast returned 24 of 30 expected GRIB messages. If that happens again, inspect the returned fields and lead times before changing the requested inventory.
 
 ## Processing stages
