@@ -46,26 +46,71 @@ You need Conda, the Slurm client commands, and a PostgreSQL client (`psql`).
 
 Each `dispatch.sh` invocation, including a dry run, checks the managed PostgreSQL endpoint before running the dispatcher. If the server is stopped, the launcher starts the existing `pgdata` on `front02` and waits for it to accept connections. Launches from other nodes use strict SSH host-key verification and the dedicated `~/.ssh/cerra_postgres_recovery` key. The key is authorized on `front02` with a forced `dispatch.sh --ensure-postgres` command as the database owner. The recovery settings are under `database.managed_server` in `config.json`. Set that field to `null` for an independently managed database. A `PGHOST` or `PGPORT` override that selects a different endpoint bypasses automatic startup.
 
-From the checkout, initialize the configured blocks, preview the next submission, and then submit it:
+For a fresh database, register the calendar-month blocks:
 
 ```bash
 python pipeline_python/initialize_blocks.py --apply
 ./dispatch.sh --dry-run
-./dispatch.sh --apply
 ```
 
-The dispatcher checks the controller and partition, checks for an existing pipeline job, and submits one block at a time, starting with the newest and working back toward the oldest. Run it again after a block completes to pick up the next block. A failed block needs reconciliation before the dispatcher proceeds. Changing dates or block size requires reviewing the existing database block ranges before initializing the new plan. Settings such as the Slurm wall time are read from JSON at submission.
+For an existing deployment, first ensure the dispatcher and workers are idle, including queued jobs. Review and back up the target database. Apply the schema migration, preview the weekly-to-monthly changes, and then apply the plan:
 
-Use `logs/cerra_<jobid>.out` and `logs/cerra_<jobid>.err` for details from the worker. Use `sacct -j <jobid> -X -o JobID,State,Elapsed,Timelimit` for Slurm timing and `psql -X -f block_timings.sql` for database stage and block timing.
+```bash
+psql -X -v ON_ERROR_STOP=1 -f recovery.sql
+python pipeline_python/initialize_blocks.py --migrate-pending
+python pipeline_python/initialize_blocks.py --migrate-pending --apply
+./dispatch.sh --dry-run
+```
 
-With `slurm.adaptive_time` enabled, the dispatcher starts at `slurm.time` (three hours in the example) and estimates subsequent limits from the elapsed times of up to five recent comparable completed blocks. It scales CDS time by request and GRIB message counts and remaining pipeline time by block length. It takes the highest estimate, adds 30% plus 15 minutes for variability and startup, and rounds up to the next 15-minute boundary. Runs from before workload tagging can supply initial history. Resumed blocks use the configured time. Set `slurm.adaptive_time` to `false` to use a fixed limit.
+The migration keeps completed and started blocks, rows with stage history or CDS IDs, and blocks with working files or archives. It replaces only pristine pending rows within the configured range. The new blocks fill gaps in calendar-month intervals, so a month can contain several smaller ranges around preserved work. An existing overlapping set of preserved ranges requires operator review.
 
-The first end-to-end run is still pending. An earlier CDS request for the previous evening’s forecast returned 24 of 30 expected GRIB messages. If that happens again, inspect the returned fields and lead times before changing the requested inventory.
+Use the existing periodic `cerra-dispatch.timer` on this deployment. On another installation, schedule `./dispatch.sh --apply` periodically from the checkout. The dispatcher checks the live Slurm queue, PostgreSQL eligibility, and the previous Slurm allocation before submitting a single worker. The dispatcher and worker take PostgreSQL advisory locks to enforce serial execution.
 
-## Processing stages
+PostgreSQL stores the last verified block checkpoint, the worker retry deadline, and any hold reason separately. CDS retry deadlines remain on individual requests. The effective retry deadline is the latest applicable deadline. With `execution.stop_on_failure` set to `false`, the dispatcher skips held or cooling-down blocks and submits the newest eligible block. A held block can show `PENDING` with its hold reason. With the setting set to `true`, an ineligible newest block pauses dispatch. Resolve the cause before releasing a held block. Clear its `hold_reason` and set its status to `PENDING`. Reset the worker attempt count if exhausted, and resolve any terminal CDS request while preserving a recoverable CDS ID.
 
-1. **Download.** Request GRIB analyses, short forecasts, and the previous evening’s forecast for the first midnight interval. Check message counts before promoting partial downloads.
-2. **Remap.** Use CDO for bilinear interpolation. Remap wind direction as sine and cosine components to handle the wraparound at north.
-3. **Merge.** Use analyses at the three-hour marks and forecasts in between. Turn forecast accumulations into hourly rates and reconstruct wind direction from the remapped components.
-4. **Validate and publish.** Check the expected variables, exact hourly time axis, coordinate grid, and field readability. Publish the NetCDF file and record its SHA-256 checksum.
-5. **Clean up.** Recheck the published output and remove tracked source GRIBs if cleanup is enabled.
+The worker handles artifact reconciliation, verifies checkpoints and issues or recovers CDS requests. Use `logs/cerra_<jobid>.out` and `logs/cerra_<jobid>.err` for worker details, `sacct -j <jobid> -X -o JobID,State,Elapsed,Timelimit` for Slurm timing, and `psql -X -f block_timings.sql` for stage timings. `CDS_WAIT` measures submission, lookup and readiness wait. `CDS_TRANSFER` records streaming time and observed versus expected bytes in its event message.
+
+### CDS policy
+
+The ECMWF limits table lists **90,000 fields per request** for CERRA single levels and gives no dataset-specific maximum byte volume. The 31-day configuration requests 1,488 analysis fields, 11,904 forecast fields, and 30 fields for the previous 21:00 forecast, for 13,422 fields across three requests. A request is counted from its own variable, date, cycle and lead selections. The preceding forecast can fall in the previous month or year. The CDS catalogue documents coverage from September 1984 and updates monthly. Confirm the latest available date before extending the configured period. ECMWF can adjust its limits. [CDS limits table](https://confluence.ecmwf.int/spaces/CKB/pages/174856258/Climate%2BData%2BStore%2BCDS%2Bdocumentation) · [CERRA catalogue](https://cds.climate.copernicus.eu/datasets/reanalysis-cerra-single-levels?tab=overview)
+
+`cds_limits.json` holds the documented limits and the local policy. Local defaults allow one active request, a 30-second minimum interval between submissions, and up to five retries per request after the first failure. Retry delays grow exponentially, with a configurable cap and a server-provided `Retry-After` taking precedence when it requires a longer wait. CDS events include the request key and ID, operation, status, retry attempt and deadline, configured action, and exit code. The exact result size, when provided by CDS, is checked against free space before transfer.
+
+Set `execution.retain_failed_block_files` to `false` to start with a clean workspace whenever reconciliation determines a download is required. The worker clears that block’s GRIB and staging directories and any partial archive copy before downloading the full request set. CDS request IDs and retry state are retained. The default `true` reuses verified per-product files. Both settings resume from a complete, verified checkpoint when one is available.
+
+The pipeline uses ECMWF's Data Stores client for asynchronous submission and lookup with the existing CDS credentials. PostgreSQL records the request ID before polling or downloading. Restarting a transfer may download the asset again from the same CDS job. Expired or deleted jobs can be replaced after backoff. If a submission response is lost, the pipeline searches recent job receipts under the same account for one matching request. CDS does not provide a documented idempotency key or guarantee indefinite result retention. An unresolved or ambiguous receipt is retried as a lookup and eventually requires operator review. [Data Stores client API](https://ecmwf.github.io/ecmwf-datastores-client/_api/datastores/Client.html) · [CDS API setup](https://cds.climate.copernicus.eu/en/how-to-api)
+
+### Checkpoints and adaptive walltime
+
+| Checkpoint | Recovery evidence |
+| --- | --- |
+| `DOWNLOADED` | Readable GRIB inventory matching each request, or a stronger verified remap for that product |
+| `INTERPOLATED` | All remapped products have the expected grid, variables, times and readable data |
+| `MERGED` | Readable hourly staging output from merging and deaccumulation |
+| `VERIFIED` | Scientific validation completed and staging SHA-256 recorded in the existing stage event |
+| `VALIDATED` | Archive copy matches its SHA-256 and is recorded in `outputs` |
+| `COMPLETED` | Archive verified and configured cleanup completed |
+
+Spatial subsetting and interpolation are combined in the CDO remap. Merging and deaccumulation publish one hourly NetCDF. Recovery can reuse a finished per-product remap, or promote a fully verified partial when termination occurred between writing and renaming it. Known incomplete staging products are replaced or removed by their owning stage. Validating the NetCDF checks its time axis, grid, variable dimensions, infinite values, empty hourly fields, selected physical bounds, and missing-data fractions. Cleanup verifies the archived bytes before removing working files. The dispatcher preserves completed coverage. A direct dry run of the worker for a completed block verifies its recorded archive.
+
+The adaptive estimator uses matching stage timings from up to ten recent completed blocks. Download time scales with request count and GRIB fields, remapping with fields, and other stages with block days. A stage needs at least three eligible samples by default. Configuration sets the safety multiplier, startup allowance, and timeout increase. Resumed estimates cover remaining stages. An earlier timeout raises the limit if the interrupted stage is still pending. Set `slurm.adaptive_time` to `false` for a fixed limit.
+
+### Local tests and HPC rollout
+
+Run the isolated tests with native CDO and ecCodes available on `PATH` and the library search path. The suite creates and stops its own Unix-socket PostgreSQL instance.
+
+```bash
+module load CDO/2.0.6-gompi-2022a
+CERRA_TEST_PGBIN=/path/to/postgresql/bin python -m unittest discover -s pipeline_python -v
+```
+
+The suite uses mocked Slurm and CDS, synthetic GRIB and NetCDF files, and a real killed process. It covers interrupted transfer, remap, merge, validation, archive copy and cleanup, as well as retry persistence, schema migration and monthly planning. Production PostgreSQL, Slurm submission, and live CDS downloads are outside the test suite.
+
+Before enabling production processing:
+
+- [ ] Review the queued CERRA allocation and the existing periodic timer. Apply the schema migration and review the monthly plan with the deployment idle.
+- [ ] Verify login and compute node access to PostgreSQL, CDO, ecCodes, the current CDS account, staging and the archive filesystem. Confirm that Slurm accounting can return allocation-level states.
+- [ ] Check the actual home quota and peak storage requirements. The configured 50 GiB quota is distinct from the mount free-space report. Use suitably sized staging if needed and preserve any existing staged data.
+- [ ] Run one small CERRA block with the previous-day forecast. Compare the returned variable names, cycles and lead times to the requested inventory. An earlier production request returned 24 of 30 expected messages and the reason is unresolved.
+- [ ] Confirm the native CERRA remap and the midnight rate, validate the archive checksum, and exercise a real Slurm timeout and a killed worker. Verify reuse of an accepted CDS ID across allocations.
+- [ ] Run a full month and a partial or leap-month block. Measure peak disk use, memory, walltime, and archive throughput. Check subsequent sequential dispatch and the dashboard.

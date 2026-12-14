@@ -3,22 +3,26 @@
 <section class="panel">
   <h2>Slurm and dispatcher</h2>
   {% with attempt=snapshot.dispatcher_attempt %}
-  <h3>Latest dispatch attempt</h3>
+  <h3>Latest dispatcher check</h3>
   {% if attempt %}
-  <p><time datetime="{{ attempt.started_at|date:'c' }}">{{ attempt.started_at|date:"Y-m-d H:i:s T" }}</time>
+  <p><time class="dispatch-attempt-time" datetime="{{ attempt.started_at|date:'c' }}">{{ attempt.started_at|date:"D d M Y, H:i T" }}</time>
     · {{ attempt.status }}{% if attempt.job_id %} · Job {{ attempt.job_id }}{% endif %}</p>
+  {% if attempt.detail %}<p class="muted">{{ attempt.detail }}</p>{% endif %}
   {% else %}
   <p>No dispatch attempt recorded.</p>
   {% endif %}
   {% endwith %}
-  {% for schedule in snapshot.dispatcher_schedules %}
-  <p>Schedule <code>{{ schedule.cron }}</code> · Slurm controller time</p>
-  <p class="muted">{{ schedule.options.account }} / {{ schedule.options.partition }} · {{ schedule.options.cpus_per_task }} CPU · {{ schedule.options.mem }} · limit {{ schedule.options.time }}</p>
-  {% if schedule.options.output %}<p class="muted path">{{ schedule.options.output }}</p>{% endif %}
-  {% empty %}
-  <p>{% if snapshot.dispatcher_schedules == None %}Dispatcher schedule unavailable.{% else %}No matching dispatcher entry in scrontab.{% endif %}</p>
-  {% endfor %}
-  {% include "dashboard/jobs.html" with jobs=snapshot.dispatcher_jobs heading="Dispatcher jobs" %}
+  <h3>Dispatcher scheduler</h3>
+  {% with timer=snapshot.dispatcher_timer %}
+  {% if timer %}
+  <p>systemd timer · {% include "dashboard/status.html" with state=timer.state label=timer.state|capfirst only %}{% if timer.enabled %} · {% include "dashboard/status.html" with state=timer.enabled only %}{% endif %}</p>
+  {% if timer.next_run %}
+  <p>Next run · <time datetime="{{ timer.next_run|date:'c' }}">{{ timer.next_run|date:"D d M Y, H:i T" }}</time></p>
+  {% endif %}
+  {% else %}
+  <p>systemd timer status unavailable.</p>
+  {% endif %}
+  {% endwith %}
   {% include "dashboard/jobs.html" with jobs=snapshot.worker_jobs heading="Worker jobs" %}
   {% with worker=snapshot.configuration.slurm %}
   {% if worker %}
@@ -29,20 +33,30 @@
 
 <section class="panel">
   <h2>Storage</h2>
-  {% for fs in snapshot.filesystems %}
-  <p><strong>{{ fs.free|filesizeformat }}</strong> free · {{ fs.used|filesizeformat }} used of {{ fs.total|filesizeformat }}</p>
-  <ul class="paths muted">{% for name, path in fs.directories.items %}<li>{{ name }} · {{ path }}</li>{% endfor %}</ul>
-  {% empty %}<p>Filesystem usage unavailable.</p>{% endfor %}
-  {% with data=snapshot.pipeline projection=snapshot.storage_estimate %}
+  {% with storage=snapshot.output_storage %}
+  {% if storage %}
+  <p>Output directory <code>{{ storage.path }}</code></p>
   <dl class="facts">
-    {% if data %}
-    <div><dt>Validated NetCDF ({{ data.outputs.files }} files)</dt><dd>{{ data.outputs.bytes|filesizeformat }}</dd></div>
-    <div><dt>Tracked GRIBs retained ({{ data.downloads.retained_files }} files)</dt><dd>{{ data.downloads.retained_bytes|filesizeformat }}</dd></div>
-    <div><dt>GRIBs recorded as deleted</dt><dd>{{ data.downloads.deleted_files }}</dd></div>
-    {% endif %}
-    <div><dt>Final dataset storage</dt><dd>{% if projection %}{{ projection.bytes|filesizeformat }}{% else %}Unavailable{% endif %}</dd></div>
+    <div><dt>Subfolders</dt><dd>{{ storage.folder_count }}</dd></div>
+    <div><dt>Total files</dt><dd>{{ storage.file_count }}</dd></div>
+    <div><dt>Total disk usage</dt><dd>{{ storage.bytes|filesizeformat }}</dd></div>
   </dl>
-  {% if projection %}<p class="muted">{{ projection.basis }}.</p>{% endif %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Folder</th><th>Files in folder</th><th>Disk usage</th></tr></thead>
+      <tbody>
+      {% for folder in storage.folders %}
+      <tr>
+        <td>{% if folder.name == "." %}Output root{% else %}<code>{{ folder.name }}</code>{% endif %}</td>
+        <td>{{ folder.files }}</td><td>{{ folder.bytes|filesizeformat }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>Output directory usage unavailable.</p>
+  {% endif %}
   {% endwith %}
 </section>
 
@@ -53,15 +67,49 @@
     <summary>Block and job details</summary>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Block</th><th>Dates</th><th>Block duration</th><th>Pipeline status</th><th>Attempts</th><th>Job ID</th><th>Slurm state</th><th>Processing time</th><th>Requested walltime</th></tr></thead>
+        <thead><tr><th>Block</th><th>Dates</th><th>Block duration</th><th>Pipeline status</th><th>Worker attempts</th><th>Latest job ID</th><th>Slurm / recovery outcome</th><th>Recorded stage time</th><th>Requested walltime</th></tr></thead>
         <tbody>
         {% for block in data.blocks %}
         <tr><td>{{ block.id }}</td><td>{{ block.start_date|date:"Y-m-d" }} to {{ block.end_date|date:"Y-m-d" }}</td>
           <td>{{ block|block_span }}</td>
-          <td>{{ block.status }}{% if block.error_message %}<br><small>{{ block.error_message }}</small>{% endif %}</td>
-          <td>{{ block.attempts }}</td><td>{{ block.slurm_job_id|default_if_none:"—" }}</td><td>{{ block.job.state|default:"—" }}</td>
+          <td>{% include "dashboard/status.html" with state=block.status only %}{% if block.hold_reason %}<br><small>On hold. {{ block.hold_reason }}</small>{% elif block.eligible_at %}<br><small>Eligible after {{ block.eligible_at|date:"j M, H:i:s T" }}</small>{% endif %}{% if block.error_message and block.error_message != block.hold_reason %}<br><small>{{ block.error_message }}</small>{% endif %}</td>
+          <td>{{ block.attempts }}</td><td>{{ block.slurm_job_id|default_if_none:"—" }}</td>
+          <td>{% if block.completed_offline %}{% include "dashboard/status.html" with state="COMPLETED" label="Completed offline" only %}{% if block.job.state %}<br><small>Worker job {% include "dashboard/status.html" with state=block.job.state only %}</small>{% endif %}{% else %}{% include "dashboard/status.html" with state=block.job.state only %}{% endif %}</td>
           <td>{{ block.processing_seconds|duration }}</td><td>{{ block.requested_walltime_seconds|duration }}</td></tr>
         {% empty %}<tr><td colspan="9">No registered blocks.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  <details id="failed-slurm-runs">
+    <summary>Failed Slurm runs</summary>
+    {% if data.failed_runs == None %}
+    <p>Slurm accounting is unavailable.</p>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Job ID</th><th>Block</th><th>Slurm state</th><th>End time</th><th>Elapsed</th><th>Exit code</th></tr></thead>
+        <tbody>
+        {% for run in data.failed_runs %}
+        <tr><td>{{ run.id }}</td><td>{{ run.block_id }}</td><td>{{ run.state }}</td>
+          <td>{{ run.ended_at|date:"j M, H:i:s T"|default:"—" }}</td><td>{{ run.elapsed }}</td><td>{{ run.exit_code }}</td></tr>
+        {% empty %}<tr><td colspan="6">No failed allocations recorded for the current plan.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </details>
+  <details id="recovery-events">
+    <summary>Recent recovery events</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Time</th><th>Block</th><th>Event</th><th>Job ID</th><th>Details</th></tr></thead>
+        <tbody>
+        {% for event in data.recovery %}
+        <tr><td>{{ event.started_at|date:"j M, H:i:s T" }}</td><td>{{ event.block_id }}</td>
+          <td>{{ event.step }}</td><td>{{ event.slurm_job_id|default_if_none:"—" }}</td>
+          <td>{{ event.message|default:"—" }}</td></tr>
+        {% empty %}<tr><td colspan="5">No recovery events recorded.</td></tr>{% endfor %}
         </tbody>
       </table>
     </div>
@@ -70,11 +118,11 @@
     <summary>Stage statistics</summary>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Stage</th><th>Status</th><th>Events</th><th>Average time</th></tr></thead>
+        <thead><tr><th>Stage</th><th>Status</th><th>Events</th><th>Average time</th><th>Transferred</th></tr></thead>
         <tbody>
         {% for stage in data.stages %}
-        <tr><td>{{ stage.step }}</td><td>{{ stage.status }}</td><td>{{ stage.count }}</td><td>{{ stage.average_seconds|duration }}</td></tr>
-        {% empty %}<tr><td colspan="4">No recorded events.</td></tr>{% endfor %}
+        <tr><td>{{ stage.step }}</td><td>{{ stage.status }}</td><td>{{ stage.count }}</td><td>{{ stage.average_seconds|duration }}</td><td>{% if stage.transfer_bytes != None %}{{ stage.transfer_bytes|filesizeformat }}{% endif %}</td></tr>
+        {% empty %}<tr><td colspan="5">No recorded events.</td></tr>{% endfor %}
         </tbody>
       </table>
     </div>
@@ -82,6 +130,41 @@
 </section>
 {% endif %}
 {% endwith %}
+
+<section class="panel">
+  <details id="cds">
+    <summary>Climate Data Store</summary>
+    {% with policy=snapshot.cds_policy %}
+    {% if policy %}
+    <dl class="facts">
+      <div><dt>Official field limit per request</dt><dd>{{ policy.official.max_fields_per_request }}</dd></div>
+      <div><dt>Official download volume limit</dt><dd>{% if policy.official.max_download_bytes == None %}Unpublished for CERRA{% else %}{{ policy.official.max_download_bytes|filesizeformat }}{% endif %}</dd></div>
+      <div><dt>Local concurrent requests</dt><dd>{{ policy.local.max_concurrent_requests }}</dd></div>
+      <div><dt>Local minimum submission interval</dt><dd>{{ policy.local.min_submission_interval_seconds }} s</dd></div>
+      <div><dt>Local retries per request</dt><dd>{{ policy.local.max_retry_attempts }}</dd></div>
+    </dl>
+    <p><a href="{{ policy.official.source }}">ECMWF request limits</a></p>
+    {% endif %}
+    {% endwith %}
+    {% if snapshot.pipeline %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Block</th><th>Request</th><th>Status</th><th>Retry</th><th>Latest error</th></tr></thead>
+        <tbody>
+        {% for request in snapshot.pipeline.requests %}
+        <tr><td>{{ request.block_id }}</td>
+          <td>{{ request.request_key }}{% if request.cds_request_id %}<br><small>{{ request.cds_request_id }}</small>{% endif %}</td>
+          <td>{{ request.status }}</td><td>{{ request.retry_count }}{% if request.retry_at %}<br><small>{{ request.retry_at|date:"j M, H:i:s T" }}</small>{% endif %}</td>
+          <td>{% with error=request.latest_error %}{% if error %}{{ error.description }}{% if error.http_status %} (HTTP {{ error.http_status }}){% endif %}
+              {% if error.recovery_strategy %}<br><small>{{ error.recovery_strategy }}</small>{% endif %}
+              {% else %}—{% endif %}{% endwith %}</td></tr>
+        {% empty %}<tr><td colspan="5">No CDS requests recorded for unfinished blocks.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </details>
+</section>
 
 <section class="panel">
   <details id="configuration">

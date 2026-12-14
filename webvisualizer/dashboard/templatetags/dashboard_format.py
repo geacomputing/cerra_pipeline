@@ -4,7 +4,25 @@ from django import template
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import localtime
 
+from ..snapshot import ACTIVE_JOBS, FAILED_JOBS
+
 register = template.Library()
+
+
+@register.filter
+def status_color(value):
+    state = str(value or "").upper().partition(" ")[0].rstrip("+")
+    if state in {"COMPLETED", "ACTIVE", "ENABLED"}:
+        return "completed"
+    if state in FAILED_JOBS or state == "BLOCKED":
+        return "failed"
+    if state in {"PENDING", "RETRY", "REQUEUED"}:
+        return "pending"
+    if state in ACTIVE_JOBS or state.startswith("DOWNLOADING_") or state in {
+        "STARTING", "INTERPOLATING", "MERGING", "VALIDATING", "ARCHIVING", "CLEANING",
+    }:
+        return "running"
+    return "total"
 
 
 @register.filter

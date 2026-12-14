@@ -13,6 +13,9 @@ CREATE TABLE blocks (
     completed_at timestamptz,
     slurm_job_id bigint,
     error_message text,
+    checkpoint text NOT NULL DEFAULT 'PENDING',
+    dispatch_after timestamptz,
+    hold_reason text,
     UNIQUE (start_date, end_date)
 );
 
@@ -22,6 +25,10 @@ CREATE TABLE downloads (
     block_id bigint NOT NULL REFERENCES blocks (id),
     product_type text NOT NULL,
     cds_request_id text,
+    request_fingerprint text,
+    retry_count integer NOT NULL DEFAULT 0,
+    retry_at timestamptz,
+    last_submission_at timestamptz,
     file_path text,
     file_size bigint,
     status text NOT NULL DEFAULT 'PENDING',

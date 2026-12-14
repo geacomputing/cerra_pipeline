@@ -44,7 +44,7 @@ cdo -s -output -const,1,r1x1
 grib_ls -V
 
 # Check the worker's Python dependencies before it records a block attempt.
-python -c "import cdsapi, eccodes, xarray, numpy, scipy, netCDF4, psycopg, pyproj; print('All Python dependencies OK')"
+python -c "import cdsapi, ecmwf.datastores, eccodes, xarray, numpy, scipy, netCDF4, psycopg, pyproj; print('All Python dependencies OK')"
 
 # Run all remaining stages for this block, using its recorded checkpoint.
 python -u pipeline_python/pipeline.py \

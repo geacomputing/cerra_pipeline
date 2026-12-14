@@ -10,6 +10,8 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
+from cerra_stress import PARAMETERS, PROVENANCE, require_stress_provenance, write_rotated_stress
+
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
 
 
@@ -37,10 +39,70 @@ def generate_grid(config):
     ])
 
 
+def open_remap(path):
+    """Open a CDO remap with chronological times and no singleton height axes."""
+    import xarray as xr
+
+    source = xr.open_dataset(path, decode_coords='all')
+    try:
+        ds = source
+        height_axes = [name for name, coord in ds.coords.items()
+                       if coord.dims == (name,) and coord.size == 1
+                       and coord.attrs.get('standard_name') == 'height']
+        if height_axes:
+            ds = ds.squeeze(height_axes, drop=True)
+        # CDO can preserve the input's forecast cycle order across the remap.
+        if 'time' in ds.indexes and not ds.indexes['time'].is_monotonic_increasing:
+            ds = ds.sortby('time')
+        if ds is not source:
+            ds.set_close(source.close)
+        return ds
+    except Exception:
+        source.close()
+        raise
+
+
+def verify_remap(path, config, payload):
+    """Check remapped coordinates and time inventory, and read every data chunk."""
+    import numpy as np
+    from merge_cerra import grib_names, request_inventory, valid_times
+
+    inventory = request_inventory(payload, config)
+    names = {name for name, _, _ in inventory}
+    wind_name = grib_names(config).get('10m_wind_direction')
+    if wind_name in names:
+        names.remove(wind_name)
+        names.update(('wind_sin', 'wind_cos'))
+    with open_remap(path) as ds:
+        if names.intersection(PARAMETERS.values()):
+            require_stress_provenance(ds.attrs, path)
+        if set(ds.data_vars) != names or 'time' not in ds.coords:
+            raise ValueError(f'Unexpected remapped inventory: {path}')
+        if not np.array_equal(ds.time.values, valid_times(inventory)):
+            raise ValueError(f'Unexpected remapped times: {path}')
+        d = config['domain']
+        for name, lo, hi in [('lon', d['west'], d['east']), ('lat', d['south'], d['north'])]:
+            axis = np.linspace(lo, hi, round((hi-lo)/d['resolution_degrees'])+1)
+            if name not in ds.coords or ds[name].shape != axis.shape or not np.allclose(
+                    ds[name].values, axis, rtol=0, atol=1e-5):
+                raise ValueError(f'Unexpected {name} grid: {path}')
+        for name in sorted(names):
+            data = ds[name]
+            if set(data.dims) != {'time', 'lat', 'lon'}:
+                raise ValueError(f'Unexpected remapped dimensions for {name}: {path}')
+            for i in range(0, ds.sizes['time'], 24):
+                values = data.isel(time=slice(i, i + 24)).values
+                if np.isinf(values).any():
+                    raise ValueError(f'Infinite remapped data for {name}: {path}')
+                if not np.isfinite(values).any(axis=(data.get_axis_num('lat'), data.get_axis_num('lon'))).all():
+                    raise ValueError(f'Empty remapped field for {name}: {path}')
+
+
 def interpolate_block(config, block_id, dry_run=False):
     """Remap a block’s GRIB files and check the resulting target grid."""
     from database import connect, start_step, complete_step, fail_step, update_block_status
     from download_cerra import requests
+    from merge_cerra import grib_names, request_inventory
     root = (CONFIG.parent / config['paths']['root']).resolve()
     grid = root / 'grid.txt'
     target_dir = root / config['paths']['temporary'] / f'block_{block_id:06d}'
@@ -51,16 +113,17 @@ def interpolate_block(config, block_id, dry_run=False):
     if block is None:
         raise ValueError(f'Unknown block {block_id}')
     # Rebuild the expected request keys to detect missing completed inputs.
-    expected = {key for _,key,_ in requests(config, block[0], block[1])}
+    expected = {key: payload for _, key, payload in requests(config, block[0], block[1])}
     if block[2] not in ('DOWNLOADED', 'INTERPOLATED'):
         raise RuntimeError(f'Block not ready: {block[2]}')
-    if {r[0] for r in rows if r[2]=='COMPLETED'} != expected:
-        raise RuntimeError('Missing completed downloads')
     if config['processing']['interpolation'] != 'linear':
         raise ValueError('Only linear interpolation implemented')
     circular = config['processing']['circular_variables']
     if circular != ['wdir10']:
         raise ValueError('Unsupported circular variable configuration')
+    wind_name = grib_names(config)['10m_wind_direction']
+    wind_expression = ('wind_sin=sin(wdir10*0.017453292519943295);'
+                       'wind_cos=cos(wdir10*0.017453292519943295);')
     # Use the CPU allocation exposed by Slurm when running as a batch job.
     threads = str(os.getenv('SLURM_CPUS_PER_TASK', config['slurm']['cpus_per_task']))
     base = ['cdo','-O','-P',threads,'-f','nc4']
@@ -74,48 +137,80 @@ def interpolate_block(config, block_id, dry_run=False):
     if not dry_run:
         target_dir.mkdir(parents=True, exist_ok=True)
         grid.write_text(generate_grid(config))
-    for key, filename, status in rows:
-        if status != 'COMPLETED':
-            continue
-        source = Path(filename)
-        if not source.is_file():
-            raise FileNotFoundError(source)
+    sources = {key: filename for key, filename, status in rows if status == 'COMPLETED'}
+    for key, payload in expected.items():
+        output = target_dir / f'{key}.nc'
+        partial = target_dir / f'{key}.part.nc'
+        ordinary = target_dir / f'{key}.ordinary.nc'
+        wind = target_dir / f'{key}.wind.nc'
+        stress_grib = target_dir / f'{key}.stress.grib'
+        stress = target_dir / f'{key}.stress.nc'
+        inventory = request_inventory(payload, config)
+        stress_names = set(PARAMETERS.values())
+        stress_pairs = {(cycle, lead) for name, cycle, lead in inventory if name in stress_names}
+        has_wind = any(name == wind_name for name, _, _ in inventory)
+        intermediates = (ordinary, wind, stress_grib, stress)
+        if not dry_run:
+            for candidate in (output, partial):
+                if candidate.is_file():
+                    try:
+                        verify_remap(candidate, config, payload)
+                    except (ValueError, KeyError, OSError):
+                        continue
+                    if candidate == partial:
+                        candidate.replace(output)
+                    break
+            else:
+                candidate = None
+            for orphan in (partial, *intermediates):
+                orphan.unlink(missing_ok=True)
+            if candidate is not None:
+                continue
+            output.unlink(missing_ok=True)
+        if key not in sources:
+            if dry_run:
+                continue
+            raise RuntimeError(f'Missing completed download: {key}')
+        source = Path(sources[key])
         event = None if dry_run else start_step(block_id,'INTERPOLATING')
         try:
-            output = target_dir / f'{key}.nc'
-            partial = target_dir / f'{key}.part.nc'
-            # The previous-cycle file contains accumulated fields and needs only ordinary remapping.
-            if key.startswith('previous_forecast_'):
-                run(f'remapbil,{grid}',source,partial)
+            exclude = sorted(stress_names) if stress_pairs else []
+            if has_wind:
+                exclude.append(wind_name)
+            if not exclude:
+                run(f'remapbil,{grid}', source, partial)
             else:
-                # Preserve circular direction as two independently remapped components.
-                ordinary = target_dir / f'{key}.ordinary.nc'
-                wind = target_dir / f'{key}.wind.nc'
-                run(f'remapbil,{grid}','-delname,wdir10',source,ordinary)
-                run(f'remapbil,{grid}', '-expr=wind_sin=sin(wdir10*0.017453292519943295);wind_cos=cos(wdir10*0.017453292519943295);','-selname,wdir10',source,wind)
-                run('merge',ordinary,wind,partial)
+                parts = [ordinary]
+                if stress_pairs and not dry_run:
+                    write_rotated_stress(source, stress_grib, stress_pairs)
+                run(f'remapbil,{grid}', f'-delname,{",".join(exclude)}', source, ordinary)
+                if has_wind:
+                    # Preserve circular direction as two independently remapped components.
+                    run(f'remapbil,{grid}', f'-expr,{wind_expression}',
+                        f'-chname,{wind_name},wdir10', f'-selname,{wind_name}', source, wind)
+                    parts.append(wind)
+                if stress_pairs:
+                    run(f'remapbil,{grid}', stress_grib, stress)
+                    parts.append(stress)
+                run('merge', *parts, partial)
             if not dry_run:
-                import xarray as xr
-                import numpy as np
-                with xr.open_dataset(partial) as ds:
-                    d = config['domain']
-                    for name, lo, hi in [('lon',d['west'],d['east']),('lat',d['south'],d['north'])]:
-                        # Verify that CDO produced the intended coordinate values.
-                        expected_axis = np.linspace(lo,hi,round((hi-lo)/d['resolution_degrees'])+1)
-                        if name not in ds.coords or not np.allclose(ds[name].values,expected_axis,rtol=0,atol=1e-5):
-                            raise ValueError(f'Unexpected {name} grid')
-                    if not key.startswith('previous_forecast_') and not {'wind_sin','wind_cos'}.issubset(ds.data_vars):
-                        raise ValueError('Missing circular wind components')
+                if stress_pairs:
+                    from netCDF4 import Dataset
+
+                    with Dataset(partial, 'r+') as ds:
+                        ds.setncatts(PROVENANCE)
+                verify_remap(partial, config, payload)
                 # Publish the intermediate remap after it passes the grid check.
                 partial.replace(output)
-                if not key.startswith('previous_forecast_'):
-                    ordinary.unlink(missing_ok=True)
-                    wind.unlink(missing_ok=True)
                 complete_step(event)
         except Exception as exc:
             if event is not None:
                 fail_step(event,exc)
             raise
+        finally:
+            if not dry_run:
+                for intermediate in intermediates:
+                    intermediate.unlink(missing_ok=True)
     if not dry_run:
         update_block_status(block_id,'INTERPOLATED')
 

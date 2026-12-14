@@ -11,9 +11,13 @@ import shutil
 from pathlib import Path
 import numpy as np
 import xarray as xr
+from cerra_stress import OUTPUT_NAMES, PROVENANCE, check_hourly_stress
 from database import connect, start_step, fail_step
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
+# Broad bounds in the pipeline's native output units.
+PHYSICAL_BOUNDS = {'t2m': (150, 360), 'skt': (150, 380), 'sp': (25000, 115000),
+                   'si10': (-1e-5, 150), 'wdir10': (0, 360), 'r2': (-1, 150)}
 
 
 def inspect_file(path, config, start, end):
@@ -24,6 +28,7 @@ def inspect_file(path, config, start, end):
     times = np.arange(np.datetime64(start, 'h'), np.datetime64(end, 'h') + np.timedelta64(24, 'h'), np.timedelta64(p['output_frequency_hours'], 'h'))
     # Check configured variables, coordinates, and hourly timestamps in the NetCDF file.
     with xr.open_dataset(path, engine='netcdf4') as ds:
+        check_hourly_stress(ds, path, config)
         if set(ds.data_vars) != expected:
             raise ValueError(f'Variable mismatch: {set(ds.data_vars) ^ expected}')
         if not np.array_equal(ds.time.values, times):
@@ -47,8 +52,17 @@ def inspect_file(path, config, start, end):
                 values = np.moveaxis(values, a.get_axis_num('time'), 0)
                 if not np.isfinite(values).reshape(values.shape[0], -1).any(axis=1).all():
                     raise ValueError(f'Empty hourly field: {name}')
+                if name in PHYSICAL_BOUNDS:
+                    lo, hi = PHYSICAL_BOUNDS[name]
+                    if ((values < lo) | (values > hi)).any():
+                        raise ValueError(f'Implausible {name} outside [{lo}, {hi}]')
                 missing += np.isnan(values).sum(); total += values.size
             print(f'{name}: missing={missing/total:.2%}', flush=True)
+    return checksum(path)
+
+
+def checksum(path):
+    """Hash a file in bounded memory."""
     # Hash the file in chunks after the scientific and structural checks pass.
     h = hashlib.sha256()
     with path.open('rb') as f:
@@ -57,43 +71,118 @@ def inspect_file(path, config, start, end):
     return h.hexdigest()
 
 
-def validate_block(block_id, config, dry_run=False):
-    """Verify the merged file, publish a checked copy, and record its metadata."""
+def output_paths(config, block_id, start, end):
     root = (CONFIG.parent / config['paths']['root']).resolve()
+    staged = root / config['paths']['temporary'] / f'block_{block_id:06d}' / 'hourly.nc'
+    archive = root / config['paths']['output'] / f'cerra_{start:%Y%m%d}_{end:%Y%m%d}.nc'
+    return staged, archive
+
+
+def validation_signature(config):
+    scientific_settings = [config[name] for name in ('cds', 'domain', 'processing')]
+    if OUTPUT_NAMES.intersection(config['cds']['accumulated_variables'].values()):
+        scientific_settings.append(PROVENANCE)
+    return hashlib.sha256(json.dumps(scientific_settings, sort_keys=True).encode()).hexdigest()
+
+
+def check_archived_stress(path, config):
+    """Check current stress metadata even when an existing checksum can be reused."""
+    if OUTPUT_NAMES.intersection(config['cds']['accumulated_variables'].values()):
+        with xr.open_dataset(path, engine='netcdf4', decode_times=False) as ds:
+            check_hourly_stress(ds, path, config)
+
+
+def validated_digest(conn, block_id, config):
+    row = conn.execute("""
+        SELECT message FROM pipeline_events
+        WHERE block_id=%s AND step='VALIDATING_NETCDF' AND status='COMPLETED'
+          AND variable=%s AND message IS NOT NULL
+        ORDER BY id DESC LIMIT 1
+    """, (block_id, validation_signature(config))).fetchone()
+    return row[0] if row else None
+
+
+def verify_block(block_id, config):
+    """Checkpoint scientific validation before the archive copy begins."""
     with connect() as conn:
-        block = conn.execute('SELECT start_date,end_date,status FROM blocks WHERE id=%s',(block_id,)).fetchone()
-    if not block or block[2] not in ('MERGED','VALIDATED'):
-        raise RuntimeError(f'Block not ready: {block}')
-    start,end,_ = block
-    # Use the staging file as input and derive the published filename from the inclusive dates.
-    source = root / config['paths']['temporary'] / f'block_{block_id:06d}' / 'hourly.nc'
-    target = root / config['paths']['output'] / f'cerra_{start:%Y%m%d}_{end:%Y%m%d}.nc'
+        start, end, status = conn.execute('SELECT start_date,end_date,status FROM blocks WHERE id=%s',
+                                          (block_id,)).fetchone()
+    if status != 'MERGED':
+        raise RuntimeError(f'Block {block_id} is {status}')
+    source, _ = output_paths(config, block_id, start, end)
+    event = start_step(block_id, 'VALIDATING_NETCDF')
+    try:
+        digest = inspect_file(source, config, start, end)
+        with connect() as conn:
+            conn.execute("""
+                UPDATE pipeline_events SET status='COMPLETED', completed_at=NOW(),
+                    progress=100, duration_seconds=EXTRACT(EPOCH FROM NOW()-started_at),
+                    message=%s, variable=%s
+                WHERE id=%s
+            """, (digest, validation_signature(config), event))
+            conn.execute("UPDATE blocks SET status='VERIFIED',error_message=NULL WHERE id=%s", (block_id,))
+    except Exception as exc:
+        fail_step(event, exc)
+        raise
+
+
+def archive_block(block_id, config):
+    """Publish a checked copy of an already validated staging file."""
+    with connect() as conn:
+        start, end, status = conn.execute('SELECT start_date,end_date,status FROM blocks WHERE id=%s',
+                                          (block_id,)).fetchone()
+        digest = validated_digest(conn, block_id, config)
+        owner = conn.execute('SELECT block_id FROM outputs WHERE file_path=%s',
+                             (str(output_paths(config, block_id, start, end)[1]),)).fetchone()
+    if status != 'VERIFIED' or digest is None or (owner and owner[0] != block_id):
+        raise RuntimeError(f'Block {block_id} is not ready to archive')
+    source, target = output_paths(config, block_id, start, end)
     print(f'{source} -> {target}', flush=True)
-    if dry_run:
-        return
-    event = start_step(block_id,'VALIDATING_NETCDF')
+    event = start_step(block_id, 'ARCHIVING')
     partial = target.with_suffix('.part.nc')
     try:
-        # Validate source contents and verify the copied file before publishing it.
-        digest = inspect_file(source,config,start,end)
-        target.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(source,partial)
-        if inspect_file(partial,config,start,end) != digest:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not partial.is_file() or checksum(partial) != digest:
+            partial.unlink(missing_ok=True)
+            shutil.copyfile(source, partial)
+        if checksum(partial) != digest:
             raise ValueError('Copy checksum mismatch')
-        # Publish only after verifying that the copied file matches the validated source.
-        os.replace(partial,target)
-        # Record the output checksum and validation checkpoint in one database transaction.
+        os.replace(partial, target)
         with connect() as conn:
-            row = conn.execute('INSERT INTO outputs (block_id,file_path,file_size,validated,checksum) VALUES (%s,%s,%s,TRUE,%s) ON CONFLICT (file_path) DO UPDATE SET file_size=EXCLUDED.file_size,validated=TRUE,checksum=EXCLUDED.checksum WHERE outputs.block_id=EXCLUDED.block_id RETURNING id',(block_id,str(target),target.stat().st_size,digest)).fetchone()
-            if row is None:
-                raise RuntimeError('Output belongs to another block')
-            conn.execute("UPDATE pipeline_events SET status='COMPLETED',completed_at=NOW(),progress=100,duration_seconds=EXTRACT(EPOCH FROM NOW()-started_at) WHERE id=%s",(event,))
-            conn.execute("UPDATE blocks SET status='VALIDATED',error_message=NULL WHERE id=%s",(block_id,))
-        print(f'VALIDATED: {target}\nSHA256: {digest}',flush=True)
+            record_output(conn, block_id, target, digest, event)
+        print(f'VALIDATED: {target}\nSHA256: {digest}', flush=True)
     except Exception as exc:
         partial.unlink(missing_ok=True)
-        fail_step(event,exc)
+        fail_step(event, exc)
         raise
+
+
+def validate_block(block_id, config, dry_run=False):
+    """Keep the standalone validate-and-publish entry point."""
+    with connect() as conn:
+        row = conn.execute('SELECT start_date,end_date,status FROM blocks WHERE id=%s', (block_id,)).fetchone()
+    if not row or row[2] not in ('MERGED', 'VERIFIED', 'VALIDATED'):
+        raise RuntimeError(f'Block not ready: {row}')
+    start, end, status = row
+    if dry_run:
+        source, target = output_paths(config, block_id, start, end)
+        print(f'{source} -> {target}', flush=True)
+    elif status == 'VALIDATED':
+        check_archived_stress(output_paths(config, block_id, start, end)[1], config)
+    else:
+        if status == 'MERGED':
+            verify_block(block_id, config)
+        archive_block(block_id, config)
+
+
+def record_output(conn, block_id, target, digest, event=None):
+    """Commit a verified publication and its block checkpoint together."""
+    row = conn.execute('INSERT INTO outputs (block_id,file_path,file_size,validated,checksum) VALUES (%s,%s,%s,TRUE,%s) ON CONFLICT (file_path) DO UPDATE SET file_size=EXCLUDED.file_size,validated=TRUE,checksum=EXCLUDED.checksum WHERE outputs.block_id=EXCLUDED.block_id RETURNING id',(block_id,str(target),target.stat().st_size,digest)).fetchone()
+    if row is None:
+        raise RuntimeError('Output belongs to another block')
+    if event is not None:
+        conn.execute("UPDATE pipeline_events SET status='COMPLETED',completed_at=NOW(),progress=100,duration_seconds=EXTRACT(EPOCH FROM NOW()-started_at) WHERE id=%s",(event,))
+    conn.execute("UPDATE blocks SET status='VALIDATED',error_message=NULL WHERE id=%s",(block_id,))
 
 
 if __name__ == '__main__':

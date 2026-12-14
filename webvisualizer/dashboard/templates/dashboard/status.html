@@ -1,0 +1,1 @@
+{% load dashboard_format %}{% if state %}<span class="status-badge metric-{{ state|status_color }}">{{ label|default:state }}</span>{% else %}—{% endif %}

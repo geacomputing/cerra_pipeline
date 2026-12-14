@@ -31,40 +31,17 @@ def queue():
     return {row["id"]: row for row in rows(command.stdout, QUEUE_FIELDS)}
 
 
-def schedule():
-    """Find the dispatcher entry and its #SCRON options without exposing its command."""
-    user = os.environ.get("CERRA_SLURM_USER", getpass.getuser())
-    args = ["scrontab", "-l"]
-    if user != getpass.getuser():
-        args.extend(("-u", user))
-    command = query(*args)
-    if command.returncode and "no crontab" not in (command.stderr + command.stdout).lower():
-        command.check_returncode()
-    options = {}
-    schedules = []
-    for line in command.stdout.splitlines():
-        if line.startswith("#SCRON --"):
-            key, _, value = line.removeprefix("#SCRON --").partition("=")
-            if key in {"job-name", "partition", "account", "cpus-per-task", "mem", "time", "output"}:
-                options[key.replace("-", "_")] = value
-        elif line.strip() and not line.startswith("#"):
-            fields = line.split(maxsplit=5)
-            if len(fields) == 6 and re.search(r"\bdispatch\.sh\b.*(?:^|\s)--apply(?:\s|$)", fields[5]):
-                schedules.append({"cron": " ".join(fields[:5]), "options": options.copy()})
-            options.clear()
-    return schedules
-
-
 def history(job_ids):
     if not job_ids:
         return {}
     command = query("sacct", "-n", "-P", "-X", "-D", "-j", ",".join(sorted(job_ids)),
-                    "-o", "JobIDRaw,JobName,State,Start,End,Elapsed,ExitCode,TimelimitRaw")
+                    "-o", "JobIDRaw,JobName,State%32,Start,End,Elapsed,ExitCode,TimelimitRaw")
     command.check_returncode()
     records = {}
     for row in rows(command.stdout, HISTORY_FIELDS):
         previous = records.get(row["id"])
         if not previous or accounting_date(row) >= accounting_date(previous):
+            row["ended_at"] = datetime.fromisoformat(row["end"]) if row["end"][:4].isdigit() else None
             records[row["id"]] = row
     return records
 

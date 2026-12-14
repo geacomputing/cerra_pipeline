@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -l
 # Launch the dispatcher on the login node.
 # Marco Miani - The Cyprus Institute - 2026
 set -euo pipefail
@@ -13,10 +13,11 @@ source "$conda_base/etc/profile.d/conda.sh"
 conda activate "$conda_env"
 
 ensure_postgres() {
-    local settings host port node pg_ctl data_dir log_file remote_command
+    local settings host port node pg_ctl data_dir log_file dbname dbuser remote_command
     settings=$(python - <<'PY'
 import json
 import os
+import pwd
 from pathlib import Path
 
 database = json.loads(Path("config.json").read_text())["database"]
@@ -26,6 +27,8 @@ port = str(os.environ.get("PGPORT", database.get("port")))
 if server and (host, port) == (server["host"], str(server["port"])):
     print(host, port, server["node"], server["pg_ctl"],
           Path(server["data_directory"]).resolve(), Path(server["log_file"]).resolve(),
+          os.environ.get("PGDATABASE", database.get("dbname") or ""),
+          os.environ.get("PGUSER", database.get("user") or pwd.getpwuid(os.geteuid()).pw_name),
           sep="\n")
 PY
 )
@@ -39,8 +42,10 @@ PY
         read -r pg_ctl
         read -r data_dir
         read -r log_file
+        read -r dbname
+        read -r dbuser
     } <<< "$settings"
-    if pg_isready -q -h "$host" -p "$port" -t 3; then
+    if pg_isready -q -h "$host" -p "$port" -d "$dbname" -U "$dbuser" -t 3; then
         return
     fi
 
@@ -86,7 +91,7 @@ BASH
         echo "PostgreSQL startup on $node failed. Check $log_file on $node." >&2
         return 1
     fi
-    if ! pg_isready -q -h "$host" -p "$port" -t 5; then
+    if ! pg_isready -q -h "$host" -p "$port" -d "$dbname" -U "$dbuser" -t 5; then
         echo "PostgreSQL at $host:$port is still unavailable. Check $log_file on $node." >&2
         return 1
     fi

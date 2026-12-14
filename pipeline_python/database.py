@@ -10,6 +10,9 @@ from pathlib import Path
 import psycopg
 
 CONFIG = Path(__file__).resolve().parents[1] / "config.json"
+DISPATCH_LOCK = -20261208
+# Held for the entire worker run, including CDS polling and transfer.
+WORKER_LOCK = -20261209
 
 
 def connect():
@@ -29,6 +32,26 @@ def connect():
         for key, env_name in env_names.items()
     }
     return psycopg.connect(**{key: value for key, value in options.items() if value is not None})
+
+
+def require_recovery_schema(conn):
+    """Stop before changing workflow state if an existing installation needs migration."""
+    try:
+        conn.execute("""
+            SELECT request_fingerprint, retry_count, retry_at, last_submission_at
+            FROM downloads LIMIT 0
+        """).close()
+        conn.execute('SELECT checkpoint, dispatch_after, hold_reason FROM blocks LIMIT 0').close()
+    except psycopg.errors.UndefinedColumn as exc:
+        raise RuntimeError('Apply recovery.sql before running the recovery pipeline') from exc
+
+
+def close_interrupted_events(conn, block_id, reason):
+    conn.execute("""
+        UPDATE pipeline_events SET status='FAILED', completed_at=NOW(),
+            duration_seconds=EXTRACT(EPOCH FROM NOW()-started_at), error_message=%s
+        WHERE block_id=%s AND status IN ('STARTED', 'RUNNING')
+    """, (reason, block_id))
 
 
 def test_connection():
@@ -111,7 +134,7 @@ def start_step(block_id, step):
                 UPDATE blocks
                 SET status = %s,
                     started_at = COALESCE(started_at, NOW()),
-                    slurm_job_id = %s
+                    slurm_job_id = COALESCE(%s, slurm_job_id)
                 WHERE id = %s
             """, (step, job_id, block_id))
 
@@ -184,7 +207,7 @@ def start_block(block_id):
                     started_at = NOW(),
                     completed_at = NULL,
                     error_message = NULL,
-                    slurm_job_id = %s
+                    slurm_job_id = COALESCE(%s, slurm_job_id)
                 WHERE id = %s
                   AND status IN ('PENDING', 'FAILED')
                 RETURNING attempts

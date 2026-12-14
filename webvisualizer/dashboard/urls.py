@@ -23,6 +23,12 @@ def monitoring(request):
 
 @never_cache
 @require_safe
+def health(request):
+    return JsonResponse({"status": "ok"})
+
+
+@never_cache
+@require_safe
 def summary_api(request):
     return JsonResponse(get_snapshot())
 
@@ -37,9 +43,10 @@ def dashboard_asset(request, filename):
 
 urlpatterns = [
     path("", dashboard, name="dashboard"),
+    path("health", health, name="health"),
     path("monitor/", monitoring, name="monitor"),
     path("api/v1/snapshot/", summary_api, name="snapshot"),
     path("static/dashboard/style.css", dashboard_asset, {"filename": "style.css"}),
     path("static/dashboard/dashboard.js", dashboard_asset, {"filename": "dashboard.js"}),
-    path("map/countries-10m-regional.geojson", dashboard_asset, {"filename": "countries.geojson"}, name="basemap"),
+    path("map/countries-50m-regional.geojson", dashboard_asset, {"filename": "countries.geojson"}, name="basemap"),
 ]

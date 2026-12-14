@@ -33,9 +33,11 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); ga
 .metric dt { color: inherit; }
 .metric-total { --metric-bg: #edf0f4; --metric-ink: #35485d; }
 .metric-completed { --metric-bg: #e4f3e8; --metric-ink: #20613b; }
+.dispatch-attempt-time { color: #00802b; font-weight: 700; }
 .metric-pending { --metric-bg: #fff3da; --metric-ink: #775008; }
 .metric-running { --metric-bg: #e5efff; --metric-ink: #2655a0; }
 .metric-failed { --metric-bg: #fce8e7; --metric-ink: #982c29; }
+.status-badge { display: inline-block; padding: 2px 7px; border-radius: 4px; background: var(--metric-bg); color: var(--metric-ink); font-size: .85rem; font-weight: 650; }
 .metrics dd { font-size: 1.45rem; font-weight: 650; }
 dd { margin: 0; overflow-wrap: anywhere; }
 dt, small, .muted { color: var(--muted); font-size: .88rem; }

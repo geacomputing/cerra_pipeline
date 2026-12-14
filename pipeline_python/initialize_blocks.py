@@ -9,7 +9,8 @@ from pathlib import Path
 from datetime import date, timedelta
 from dateutil.relativedelta import relativedelta
 
-from database import register_block
+from database import DISPATCH_LOCK, WORKER_LOCK, connect
+from download_cerra import download_folder
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config.json"
 
@@ -39,7 +40,8 @@ def generate_blocks(config):
     delta = relativedelta(**{unit: size})
 
     while start <= end:
-        next_start = start + delta
+        anchor = start.replace(day=1) if unit == 'months' else start
+        next_start = anchor + delta
         # The next block starts on the day after this inclusive end.
         block_end = min(next_start - timedelta(days=1), end)
 
@@ -48,27 +50,79 @@ def generate_blocks(config):
         start = next_start
 
 
+def uncovered(start, end, reserved):
+    """Subtract preserved inclusive ranges from one calendar block."""
+    for left, right in reserved:
+        if right < start:
+            continue
+        if left > end:
+            break
+        if start < left:
+            yield start, left - timedelta(days=1)
+        start = max(start, right + timedelta(days=1))
+        if start > end:
+            return
+    yield start, end
+
+
+def register_plan(conn, config, *, migrate=False, apply=False):
+    """Replace only pristine pending rows and fill gaps around preserved work."""
+    for key in (DISPATCH_LOCK, WORKER_LOCK):
+        if not conn.execute('SELECT pg_try_advisory_xact_lock(%s::bigint)', (key,)).fetchone()[0]:
+            raise RuntimeError('Dispatcher or worker is active')
+    conn.execute('LOCK TABLE blocks IN SHARE ROW EXCLUSIVE MODE')
+    existing = conn.execute("""
+        SELECT b.id, start_date, end_date,
+               status='PENDING' AND attempts=0 AND started_at IS NULL AND slurm_job_id IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM downloads WHERE block_id=b.id)
+                 AND NOT EXISTS (SELECT 1 FROM outputs WHERE block_id=b.id)
+                 AND NOT EXISTS (SELECT 1 FROM pipeline_events WHERE block_id=b.id)
+        FROM blocks b ORDER BY start_date, end_date
+    """).fetchall()
+    root = (CONFIG_PATH.parent / config['paths']['root']).resolve()
+    desired = list(generate_blocks(config))
+    retained, replaceable = [], {}
+    for block_id, start, end, pristine in existing:
+        staged = root / config['paths']['temporary'] / f'block_{block_id:06d}'
+        archive = root / config['paths']['output'] / f'cerra_{start:%Y%m%d}_{end:%Y%m%d}.nc'
+        within_plan = desired and desired[0][0] <= start <= end <= desired[-1][1]
+        has_files = any(p.exists() or p.is_symlink() for p in (archive, archive.with_suffix('.part.nc')))
+        for directory in (staged, download_folder(config, block_id)):
+            has_files |= directory.is_symlink() or (directory.exists() and any(directory.iterdir()))
+        if migrate and within_plan and pristine and not has_files:
+            replaceable[start, end] = block_id
+        else:
+            retained.append((start, end))
+    if any(end >= next_start for (_, end), (next_start, _) in zip(retained, retained[1:])):
+        raise ValueError('Preserved blocks overlap; resolve existing coverage before migration')
+    gaps = [gap for start, end in desired for gap in uncovered(start, end, retained)]
+    stale = [(dates, block_id) for dates, block_id in replaceable.items() if dates not in gaps]
+    for dates, block_id in stale:
+        print(f'Replace pristine block {block_id} {dates[0]} -> {dates[1]}')
+        if apply:
+            conn.execute('DELETE FROM blocks WHERE id=%s', (block_id,))
+    for start, end in gaps:
+        if (start, end) not in replaceable:
+            print(f'Register {start} -> {end}')
+            if apply:
+                conn.execute('INSERT INTO blocks (start_date, end_date) VALUES (%s, %s)', (start, end))
+    print(f'{len(retained)} preserved blocks, {len(stale)} replaced, {len(gaps)} planned gaps')
+
+
 def main():
-    """Print the generated ranges and register them when requested."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--apply", action="store_true")
+    parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--migrate-pending', action='store_true',
+                        help='Replace pristine weekly blocks after preserving tracked work')
     args = parser.parse_args()
-
-    with CONFIG_PATH.open() as f:
-        config = json.load(f)
-
-    blocks = list(generate_blocks(config))
-
-    # Print the complete plan even when database registration is disabled.
-    for i, (start, end) in enumerate(blocks, 1):
-        print(f"Block {i:04d}: {start} -> {end}")
-
-        if args.apply:
-            register_block(start, end)
-
-    print(f"\nTotal blocks: {len(blocks)}")
-    print("Mode:", "APPLY" if args.apply else "DRY RUN")
+    config = json.loads(CONFIG_PATH.read_text())
+    if args.apply or args.migrate_pending:
+        with connect() as conn:
+            register_plan(conn, config, migrate=args.migrate_pending, apply=args.apply)
+    else:
+        for i, (start, end) in enumerate(generate_blocks(config), 1):
+            print(f'Block {i:04d} {start} -> {end}')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

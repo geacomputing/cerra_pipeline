@@ -12,16 +12,26 @@
     <div class="metric metric-completed"><dt>Completed</dt><dd>{{ stats.completed }}</dd></div>
     <div class="metric metric-pending"><dt>Pending</dt><dd>{{ stats.pending }}</dd></div>
     <div class="metric metric-running"><dt>Running</dt><dd>{{ stats.running }}</dd></div>
-    <div class="metric metric-failed"><dt>Failed</dt><dd>{{ stats.failed }}</dd></div>
+    <div class="metric metric-failed"><dt>Blocked blocks</dt><dd>{{ stats.blocked }}</dd></div>
+    <div class="metric metric-failed"><dt>Failed Slurm runs</dt><dd>{{ stats.failed_runs|default_if_none:"—" }}</dd></div>
   </dl>
+  {% if stats.queued or stats.recovering %}
+  <p>{{ stats.queued }} queued · {{ stats.recovering }} awaiting recovery</p>
+  {% endif %}
+  {% with coverage=data.coverage %}
+  <p>{{ coverage.start|date:"j M Y" }} to {{ coverage.end|date:"j M Y" }} · {{ coverage.days }} days registered{% if coverage.unit == "months" %} · monthly plan{% endif %}</p>
+  {% if coverage.gap_days or coverage.overlap_days %}
+  <p class="notice">{{ coverage.gap_days }} uncovered days · {{ coverage.overlap_days }} overlapping days</p>
+  {% endif %}
+  {% endwith %}
   <label for="progress">{{ stats.completed }} of {{ stats.total }} blocks completed ({{ stats.percent }}%)</label>
   <progress id="progress" max="100" value="{{ stats.percent }}"></progress>
   <dl class="facts">
-    <div><dt>Average processing time per block</dt><dd>{{ stats.average_seconds|duration }}</dd></div>
+    <div><dt>Average recorded stage time per completed block</dt><dd>{{ stats.average_seconds|duration }}</dd></div>
     <div><dt>Average requested Slurm walltime</dt><dd>{{ stats.average_walltime_seconds|duration }}</dd></div>
-    <div><dt>Estimated remaining processing time</dt><dd>{{ stats.remaining_seconds|duration }}</dd></div>
+    <div><dt>Estimated processing time for unfinished blocks</dt><dd>{{ stats.remaining_seconds|duration }}</dd></div>
   </dl>
-  <p class="muted">Completed block samples: {{ stats.samples }} for processing time and {{ stats.walltime_samples }} for Slurm walltime. Queue delays are excluded from processing estimates.</p>
+  <p class="muted">Completed block samples: {{ stats.samples }} for processing time and {{ stats.walltime_samples }} for Slurm walltime. The projection uses recorded stage time per day, excluding queue delays.</p>
   {% else %}
   <p>Block counts and timing require a PostgreSQL snapshot.</p>
   {% endif %}
