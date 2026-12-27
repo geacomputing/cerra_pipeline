@@ -14,7 +14,7 @@ def status_color(value):
     state = str(value or "").upper().partition(" ")[0].rstrip("+")
     if state in {"COMPLETED", "ACTIVE", "ENABLED"}:
         return "completed"
-    if state in FAILED_JOBS or state == "BLOCKED":
+    if state in FAILED_JOBS or state in {"BLOCKED", "INACTIVE"}:
         return "failed"
     if state in {"PENDING", "RETRY", "REQUEUED"}:
         return "pending"
@@ -56,3 +56,15 @@ def duration(seconds):
     days, hours = divmod(hours, 24)
     parts = [f"{value} {unit}" for value, unit in ((days, "d"), (hours, "h"), (minutes, "min")) if value]
     return " ".join(parts) or "0 min"
+
+
+@register.filter
+def step_label(value):
+    return value.replace("_", " ").capitalize().replace("grib", "GRIB").replace("netcdf", "NetCDF")
+
+
+@register.filter
+def elapsed_time(seconds):
+    hours, remainder = divmod(round(seconds), 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return " ".join(f"{n} {unit}" for n, unit in ((hours, "h"), (minutes, "min"), (seconds, "s")) if n) or "0 s"

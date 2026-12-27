@@ -16,7 +16,7 @@ from django.core.cache import cache
 from django.utils.timezone import localtime
 
 from . import postgres, slurm
-from .native_grid import native_footprint
+from .native_grid import native_footprint, output_footprint
 
 LOG = logging.getLogger(__name__)
 FAILED_JOBS = {"FAILED", "BOOT_FAIL", "DEADLINE", "NODE_FAIL", "OUT_OF_MEMORY",
@@ -149,7 +149,30 @@ def block_statistics(blocks, parallel_blocks):
         else:
             category = "pending"
         block["category"] = category
+        badge_state, label = {
+            "completed": ("COMPLETED", "Completed"),
+            "blocked": ("BLOCKED", "On hold"),
+            "running": ("RUNNING", "Running"),
+            "queued": ("PENDING", "Queued"),
+            "recovering": ("RETRY", "Retry scheduled" if block.get("eligible_at") else "Ready to retry"),
+            "pending": ("PENDING", "Pending"),
+        }[category]
+        block["badge_state"] = badge_state
+        block["status_label"] = label
+        detail = block.get("hold_reason") or block.get("error_message")
+        diagnostic = postgres.cds_error(detail)
+        if diagnostic and diagnostic["description"]:
+            detail = diagnostic["description"]
+            if diagnostic["operation"]:
+                detail += f" during {diagnostic['operation']}"
+        block["status_detail"] = detail
         block["processing_seconds"] = block.get("stage_seconds")
+        recorded = [seconds for seconds in (block["processing_seconds"], block.get("failed_stage_seconds"))
+                    if seconds is not None]
+        block["recorded_step_seconds"] = sum(recorded) if recorded else None
+        live = block.get("open_step_seconds") if category == "running" else None
+        block["current_step_seconds"] = live
+        block["total_step_seconds"] = sum(recorded) + live if live is not None else block["recorded_step_seconds"]
         counts[category] += 1
         if status == "COMPLETED":
             if block["requested_walltime_seconds"] is not None:
@@ -173,7 +196,7 @@ def block_statistics(blocks, parallel_blocks):
 
 
 def cds_policy():
-    policy = json.loads(settings.CONFIG_PATH.with_name("cds_limits.json").read_text())
+    policy = json.loads(settings.CONFIG_PATH.read_text())["cds_limits"]
     return {"official": policy["official"], "local": policy["local"]}
 
 
@@ -234,7 +257,7 @@ def latest_dispatch_attempt(config):
         detail = retry[1]
     elif "waiting for the configured worker retry interval" in output:
         status = "Waiting for worker retry"
-    elif re.search(r"^BLOCKED:|^Block \d+ rejected:", output, re.MULTILINE):
+    elif re.search(r"^BLOCKED:|^Block \d+(?: rejected| held):", output, re.MULTILINE):
         status = "Block requires intervention"
     elif "Another CERRA worker is active" in output:
         status = "Skipped submission because a worker was active"
@@ -264,14 +287,16 @@ def build_snapshot():
         allocations = data.pop("allocations")
         data["failed_runs"] = failed_slurm_runs(allocations, history) if history is not None else None
         history = history or {}
+        allocation_counts = Counter(row["block_id"] for row in allocations)
         retry_deadlines = {}
+        now = datetime.now(timezone.utc)
         for request in data["requests"]:
             deadline = request["retry_at"]
             block_id = request["block_id"]
-            if deadline and deadline > datetime.now(timezone.utc):
+            if deadline and deadline > now:
                 retry_deadlines[block_id] = max(deadline, retry_deadlines.get(block_id, deadline))
-        now = datetime.now(timezone.utc)
         for block in data["blocks"]:
+            block["slurm_submissions"] = allocation_counts[block["id"]]
             key = str(block["slurm_job_id"])
             block["job"] = queue.get(key) or history.get(key)
             block["job_in_queue"] = key in queue
@@ -280,16 +305,17 @@ def build_snapshot():
             block["eligible_at"] = max((deadline for deadline in deadlines
                                         if deadline and deadline > now), default=None)
             block["requested_walltime_seconds"] = slurm.walltime_seconds(queue.get(key), history.get(key))
-        data["summary"] = block_statistics(data["blocks"], config["slurm"]["parallel_blocks"])
+        data["summary"] = block_statistics(data["blocks"], 1)
         data["summary"]["failed_runs"] = len(data["failed_runs"]) if data["failed_runs"] is not None else None
         data["coverage"] = temporal_coverage(config, data["blocks"])
-    public_groups = ("period", "domain", "processing", "slurm", "execution", "validation")
+    public_groups = ("period", "domain", "processing", "slurm", "execution")
     return {
         "updated_at": localtime(),
         "errors": errors,
         "configuration": {group: config[group] for group in public_groups} if config else {},
         "dataset_id": config["cds"]["dataset"] if config else None,
         "native_grid": native_footprint(),
+        "output_grid": available("Output grid", lambda: output_footprint(config), errors) if config else None,
         "pipeline": data,
         "cds_policy": available("CDS policy", cds_policy, errors),
         "filesystems": available("Disk usage", lambda: filesystems(config), errors, []) if config else [],

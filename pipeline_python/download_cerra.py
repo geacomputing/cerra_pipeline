@@ -3,14 +3,13 @@
 Marco Miani - The Cyprus Institute - 2026
 """
 
-import argparse
 import calendar
-import json
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
-from cds_policy import error_code, fingerprint, load_policy, validate_requests
-from cds_recovery import CDSConfigurationError, client_for, persist_failure, retrieve
+from cds_policy import fingerprint, validate_requests
+from cds_transfer import metadata_path, preserve_unverified, transfer_asset
 from database import connect, start_step, complete_step, fail_step, update_block_status
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
@@ -87,73 +86,81 @@ def record_complete(block_id, key, target):
         """, (target.stat().st_size, block_id, key))
 
 
-def download_block(block_id, config, dry_run=False, *, missing_keys=None):
-    """Download only missing GRIBs; publish each after verifying its full inventory."""
-    from merge_cerra import GRIBInventoryError, validate_temporal_settings, verify_grib
+def retrieve(dataset, req, partial, block_id, key, config):
+    """Reuse the accepted request and resume verified bytes across Slurm jobs."""
+    from cdsapi.api import get_url_key_verify
+    from ecmwf.datastores import Client
 
+    limits = config['cds_limits']['local']
+    url, token, verify = get_url_key_verify(None, None, None)
+    client = Client(url=url, key=token, verify=verify, cleanup=False, maximum_tries=1,
+                    timeout=limits['network_timeout_seconds'])
+    with connect() as db:
+        request_id = db.execute('SELECT cds_request_id FROM downloads WHERE block_id=%s AND product_type=%s',
+                                (block_id, key)).fetchone()[0]
+        if request_id:
+            remote = client.get_remote(request_id)
+        else:
+            elapsed = db.execute('SELECT extract(epoch from now()-max(last_submission_at)) FROM downloads').fetchone()[0]
+            if elapsed is not None:
+                time.sleep(max(0, limits['min_submission_interval_seconds']-float(elapsed)))
+            remote = client.submit(dataset, req)
+            db.execute("""UPDATE downloads SET cds_request_id=%s, last_submission_at=now(),
+                       status='DOWNLOADING' WHERE block_id=%s AND product_type=%s""",
+                       (remote.request_id, block_id, key))
+    while not remote.results_ready:
+        time.sleep(limits['poll_interval_seconds'])
+    result = remote.get_results()
+    cap = config['cds_limits']['official']['max_download_bytes']
+    if cap and result.content_length > cap:
+        raise ValueError('CDS result exceeds configured size')
+    transfer_asset(result, remote.request_id, partial, {}, bounded=key.startswith('previous_forecast_'),
+                   timeout=limits['network_timeout_seconds'],
+                   minimum_free=config['execution']['minimum_free_space_gb'] * 10**9)
+
+
+def download_block(block_id, config):
+    from merge_cerra import validate_temporal_settings, verify_grib
+
+    from scientific_checks import Reference
+    reference = Reference()
     start, end, _, _ = get_block(block_id)
-    out = download_folder(config, block_id)
+    folder = download_folder(config, block_id)
+    folder.mkdir(parents=True, exist_ok=True)
     plan = list(requests(config, start, end))
-    policy = load_policy()
     dataset = config['cds']['dataset']
     validate_temporal_settings(config)
-    validate_requests(dataset, plan, policy)
-    if dry_run:
-        for _, key, req in plan:
-            print(key, json.dumps(req, indent=2))
-        return
-    if missing_keys is None:
-        from pipeline import run_pipeline
-        return run_pipeline(block_id, config, download_only=True)
-    out.mkdir(parents=True, exist_ok=True)
-    client = None
+    validate_requests(dataset, plan, config['cds_limits'])
     for kind, key, req in plan:
-        if key not in missing_keys:
-            continue
-        target = out / (key + '.grib')
+        target = folder / (key + '.grib')
         partial = target.with_suffix('.grib.part')
         prepare_download(block_id, dataset, key, req, target)
+        before = partial.stat().st_size if partial.exists() else 0
         event = start_step(block_id, 'DOWNLOADING_' + kind.upper())
         try:
-            # Reconciliation has already tried both files and found neither reusable.
-            target.unlink(missing_ok=True)
-            partial.unlink(missing_ok=True)
-            if client is None:
-                try:
-                    client = client_for(policy)
-                except Exception as exc:
-                    code = 'credentials' if isinstance(exc, CDSConfigurationError) else error_code(exc)
-                    raise persist_failure(block_id, key, policy, code, 'configure', exc) from None
-            retrieve(client, block_id, key, dataset, req, partial, policy,
-                     config['execution']['minimum_free_space_gb'] * 10**9)
+            if not target.exists():
+                retrieve(dataset, req, partial, block_id, key, config)
             complete_step(event)
             event = start_step(block_id, 'VALIDATING_GRIB')
+            source = target if target.exists() else partial
             try:
-                verify_grib(partial, req, config)
-            except GRIBInventoryError as exc:
-                raise persist_failure(block_id, key, policy, 'inventory', 'verify', exc,
-                                      diagnostic=str(exc)) from None
-            except (ValueError, EOFError, OSError) as exc:
-                raise persist_failure(block_id, key, policy, 'transfer', 'verify', exc) from None
-            partial.replace(target)
+                verify_grib(source, req, config, reference)
+            except ValueError:
+                preserve_unverified(source)
+                raise
+            if source == partial:
+                partial.replace(target)
+                metadata_path(partial).unlink(missing_ok=True)
             record_complete(block_id, key, target)
             complete_step(event)
         except Exception as exc:
             fail_step(event, exc)
+            # Keep the remote job while bytes are arriving. Renew stalled jobs.
+            advanced = partial.exists() and partial.stat().st_size > before
+            with connect() as db:
+                db.execute("""UPDATE downloads SET retry_count=CASE WHEN %s THEN 0 ELSE retry_count+1 END, status='PENDING',
+                           cds_request_id=CASE WHEN NOT %s AND mod(retry_count+1,3)=0 THEN NULL ELSE cds_request_id END
+                           WHERE block_id=%s AND product_type=%s""", (advanced, advanced, block_id, key))
             raise
     update_block_status(block_id, 'DOWNLOADED')
-
-
-def main():
-    """Parse the block ID and run the download stage from the command line."""
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--block-id', type=int, required=True)
-    parser.add_argument('--dry-run', action='store_true')
-    args = parser.parse_args()
-    with CONFIG.open() as f:
-        config = json.load(f)
-    download_block(args.block_id, config, args.dry_run)
-
-
-if __name__ == '__main__':
-    main()
+    return reference

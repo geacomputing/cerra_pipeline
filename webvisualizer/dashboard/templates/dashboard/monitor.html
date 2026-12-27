@@ -1,5 +1,6 @@
 {% load dashboard_format %}
 {{ snapshot.configuration.domain|json_script:"domain-config" }}
+{{ snapshot.output_grid|json_script:"output-grid" }}
 <section class="panel">
   <h2>Slurm and dispatcher</h2>
   {% with attempt=snapshot.dispatcher_attempt %}
@@ -65,18 +66,29 @@
 <section class="panel">
   <details id="blocks">
     <summary>Block and job details</summary>
+    <p class="muted">Total processing time includes retries and the current step. It refreshes every 30 seconds.
+      A step can succeed even if the job fails later. Slurm queue time is excluded.
+      For full job runtimes, see Failed Slurm runs below.</p>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Block</th><th>Dates</th><th>Block duration</th><th>Pipeline status</th><th>Worker attempts</th><th>Latest job ID</th><th>Slurm / recovery outcome</th><th>Recorded stage time</th><th>Requested walltime</th></tr></thead>
+        <thead><tr><th>Block</th><th>Dates</th><th>Block duration</th><th>Pipeline status</th><th>Slurm submissions</th><th>CDS failures</th><th>Latest job ID</th><th>Latest Slurm state</th><th>Total processing time</th><th>Latest job time limit</th></tr></thead>
         <tbody>
         {% for block in data.blocks %}
         <tr><td>{{ block.id }}</td><td>{{ block.start_date|date:"Y-m-d" }} to {{ block.end_date|date:"Y-m-d" }}</td>
           <td>{{ block|block_span }}</td>
-          <td>{% include "dashboard/status.html" with state=block.status only %}{% if block.hold_reason %}<br><small>On hold. {{ block.hold_reason }}</small>{% elif block.eligible_at %}<br><small>Eligible after {{ block.eligible_at|date:"j M, H:i:s T" }}</small>{% endif %}{% if block.error_message and block.error_message != block.hold_reason %}<br><small>{{ block.error_message }}</small>{% endif %}</td>
-          <td>{{ block.attempts }}</td><td>{{ block.slurm_job_id|default_if_none:"—" }}</td>
+          <td>{% include "dashboard/status.html" with state=block.badge_state label=block.status_label only %}{% if block.category == "running" and block.status != "PENDING" %}<br><small>{{ block.status|step_label }}</small>{% endif %}{% if block.category == "recovering" and block.eligible_at %}<br><small>Eligible after {{ block.eligible_at|date:"j M, H:i:s T" }}</small>{% endif %}{% if block.status_detail and block.category != "completed" %}<br><small>{{ block.status_detail }}</small>{% endif %}</td>
+          <td>{{ block.slurm_submissions }}</td><td>{{ block.cds_failures }}</td><td>{{ block.slurm_job_id|default_if_none:"—" }}</td>
           <td>{% if block.completed_offline %}{% include "dashboard/status.html" with state="COMPLETED" label="Completed offline" only %}{% if block.job.state %}<br><small>Worker job {% include "dashboard/status.html" with state=block.job.state only %}</small>{% endif %}{% else %}{% include "dashboard/status.html" with state=block.job.state only %}{% endif %}</td>
-          <td>{{ block.processing_seconds|duration }}</td><td>{{ block.requested_walltime_seconds|duration }}</td></tr>
-        {% empty %}<tr><td colspan="9">No registered blocks.</td></tr>{% endfor %}
+          <td>
+            {% if block.total_step_seconds != None %}
+              <strong>{{ block.total_step_seconds|elapsed_time }}</strong>
+              {% if block.current_step_seconds != None %}<br><small>🔵 In progress: {{ block.current_step_seconds|elapsed_time }}</small>{% endif %}
+              {% if block.processing_seconds != None %}<br><small>Successful steps: {{ block.processing_seconds|elapsed_time }}</small>{% endif %}
+              {% if block.failed_stage_seconds != None %}<br><small>Failed steps: {{ block.failed_stage_seconds|elapsed_time }}</small>{% endif %}
+            {% else %}—{% endif %}
+          </td>
+          <td>{{ block.requested_walltime_seconds|duration }}</td></tr>
+        {% empty %}<tr><td colspan="10">No registered blocks.</td></tr>{% endfor %}
         </tbody>
       </table>
     </div>
@@ -141,7 +153,7 @@
       <div><dt>Official download volume limit</dt><dd>{% if policy.official.max_download_bytes == None %}Unpublished for CERRA{% else %}{{ policy.official.max_download_bytes|filesizeformat }}{% endif %}</dd></div>
       <div><dt>Local concurrent requests</dt><dd>{{ policy.local.max_concurrent_requests }}</dd></div>
       <div><dt>Local minimum submission interval</dt><dd>{{ policy.local.min_submission_interval_seconds }} s</dd></div>
-      <div><dt>Local retries per request</dt><dd>{{ policy.local.max_retry_attempts }}</dd></div>
+      <div><dt>Retries</dt><dd>Until successful while scheduling is active</dd></div>
     </dl>
     <p><a href="{{ policy.official.source }}">ECMWF request limits</a></p>
     {% endif %}

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the CERRA Telegram inbox five seconds after each pass
+ConditionHost=front02
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=5s
+AccuracySec=100ms
+Unit=cerra-telegram.service
+
+[Install]
+WantedBy=timers.target

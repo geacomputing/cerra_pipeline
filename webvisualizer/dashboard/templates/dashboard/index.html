@@ -38,12 +38,12 @@
       <p id="basemap-message" class="muted" hidden>Country boundaries could not be loaded.</p>
       <dl class="facts">
         {% with domain=snapshot.configuration.domain %}
-        <div><dt>Latitude</dt><dd id="latitude">{{ domain.south|default_if_none:"—" }}° to {{ domain.north|default_if_none:"—" }}°</dd></div>
-        <div><dt>Longitude</dt><dd id="longitude">{{ domain.west|default_if_none:"—" }}° to {{ domain.east|default_if_none:"—" }}°</dd></div>
-        <div><dt>Resolution</dt><dd id="resolution">{{ domain.resolution_degrees }}°</dd></div>
-        <div><dt>Output coordinate system</dt><dd id="crs">{{ domain.target_crs }}</dd></div>
+        <div><dt>Requested latitude</dt><dd id="latitude">{{ domain.south|default_if_none:"—" }}° to {{ domain.north|default_if_none:"—" }}°</dd></div>
+        <div><dt>Requested longitude</dt><dd id="longitude">{{ domain.west|default_if_none:"—" }}° to {{ domain.east|default_if_none:"—" }}°</dd></div>
+        <div><dt>Resolution</dt><dd id="resolution">{{ domain.resolution_metres }} m</dd></div>
+        <div><dt>Output grid</dt><dd id="grid-size">—</dd></div>
         {% endwith %}
-        <div><dt>Map projection</dt><dd>{{ snapshot.native_grid.properties.projection }}</dd></div>
+        <div><dt>Projection (both grids)</dt><dd>{{ snapshot.native_grid.properties.projection }}</dd></div>
         <div><dt>Cursor (lat, lon)</dt><dd id="map-position">—</dd></div>
       </dl>
     </section>

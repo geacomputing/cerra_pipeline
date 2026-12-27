@@ -6,30 +6,13 @@ Marco Miani - The Cyprus Institute - 2026
 import argparse
 import errno
 import json
-import shutil
 from pathlib import Path
+from cds_transfer import metadata_path
 from database import connect, start_step, fail_step
-from download_cerra import download_folder, requests
-from validate_cerra import check_archived_stress, checksum as file_checksum, output_paths
+from download_cerra import requests
+from validate_cerra import check_archived_stress, checksum as file_checksum
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
-
-
-def clear_download_workspace(block_id, config, start, end):
-    """Remove only this block's working directories and unpublished archive copy."""
-    hourly, archive = output_paths(config, block_id, start, end)
-    partial = archive.with_suffix('.part.nc')
-    folders = (download_folder(config, block_id), hourly.parent)
-    for folder in folders:
-        if folder.is_symlink() or archive.resolve().is_relative_to(folder.resolve()):
-            raise RuntimeError(f'Unsafe retry cleanup directory: {folder}')
-    if partial.is_symlink():
-        raise RuntimeError(f'Unsafe retry cleanup path: {partial}')
-    for folder in folders:
-        if folder.exists():
-            shutil.rmtree(folder)
-            print(f'Cleared retry directory: {folder}', flush=True)
-    partial.unlink(missing_ok=True)
 
 
 def cleanup_block(block_id, config, dry_run=False):
@@ -76,7 +59,8 @@ def cleanup_block(block_id, config, dry_run=False):
             raise RuntimeError(f'Unsafe download path: {grib}')
         if grib.is_file():
             paths.add(grib)
-        intermediates.append(folder / f'{key}.grib.part')
+        partial = folder / f'{key}.grib.part'
+        intermediates.extend((partial, metadata_path(partial)))
         for suffix in ('.nc', '.part.nc', '.ordinary.nc', '.wind.nc', '.stress.nc', '.stress.grib'):
             intermediates.append(staging / (key + suffix))
     intermediates = [path for path in intermediates if path.exists() or path.is_symlink()]
@@ -115,7 +99,7 @@ def cleanup_block(block_id, config, dry_run=False):
         # Commit stage completion and block completion together.
         with connect() as conn:
             conn.execute("UPDATE pipeline_events SET status='COMPLETED',completed_at=NOW(),progress=100,duration_seconds=EXTRACT(EPOCH FROM NOW()-started_at) WHERE id=%s", (event,))
-            conn.execute("UPDATE blocks SET status='COMPLETED',completed_at=NOW(),error_message=NULL WHERE id=%s", (block_id,))
+            conn.execute("UPDATE blocks SET status='COMPLETED',checkpoint='COMPLETED',dispatch_after=NULL,completed_at=NOW(),error_message=NULL WHERE id=%s", (block_id,))
     except Exception as exc:
         fail_step(event,exc)
         raise

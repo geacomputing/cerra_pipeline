@@ -34,3 +34,6 @@ __pycache__/
 *.py[cod]
 .venv/
 .conda/
+
+# Local troubleshooting archives and reports
+/diagnostics/

@@ -1,21 +1,9 @@
-"""CERRA request limits and durable CDS error policy."""
+"""CERRA request limits and request identities."""
 
 import hashlib
 import json
-from datetime import date, datetime, timezone
-from email.utils import parsedate_to_datetime
+from datetime import date
 from math import prod
-
-from requests import exceptions
-
-from database import CONFIG
-
-
-def load_policy():
-    policy = json.loads(CONFIG.with_name('cds_limits.json').read_text())
-    if policy['local']['max_concurrent_requests'] != 1:
-        raise ValueError('CERRA requires exactly one concurrent CDS request')
-    return policy
 
 
 def fields(payload):
@@ -47,40 +35,3 @@ def validate_requests(dataset, plan, policy):
                 raise ValueError(f'{key}: {requested} precedes CERRA coverage')
         if not 0 < fields(payload) <= official['max_fields_per_request']:
             raise ValueError(f"{key}: {fields(payload)} fields exceeds {official['max_fields_per_request']}")
-
-
-def error_code(exc):
-    response = getattr(exc, 'response', None)
-    if response is not None and response.status_code:
-        return str(response.status_code)
-    if isinstance(exc, exceptions.SSLError):
-        return 'unknown'
-    if isinstance(exc, (exceptions.Timeout, TimeoutError)):
-        return 'timeout'
-    if isinstance(exc, (exceptions.ConnectionError, exceptions.ChunkedEncodingError)):
-        return 'connection'
-    return 'unknown'
-
-
-def retry_delay(policy, rule, attempt, headers, now=None):
-    local = policy['local']
-    delay = min(local['max_backoff_seconds'],
-                rule['retry_delay_seconds'] * local['backoff_multiplier'] ** (attempt - 1))
-    value = headers.get('Retry-After')
-    if value is not None:
-        try:
-            server = int(value)
-        except ValueError:
-            try:
-                server = (parsedate_to_datetime(value) - (now or datetime.now(timezone.utc))).total_seconds()
-            except (ValueError, TypeError, OverflowError):
-                server = 0
-        delay = max(delay, server)
-    return delay
-
-
-class CDSFailure(RuntimeError):
-    def __init__(self, message, exit_code, retry=False):
-        super().__init__(message)
-        self.exit_code = exit_code
-        self.retry = retry

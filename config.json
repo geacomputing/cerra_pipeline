@@ -1,7 +1,7 @@
 {
   "period": {
-    "start_date": "2025-08-01",
-    "end_date": "2026-08-31",
+    "start_date": "2026-04-01",
+    "end_date": "2026-04-30",
     "end_date_inclusive": true,
     "block_size": 1,
     "block_unit": "months"
@@ -11,16 +11,29 @@
     "east": 37.0,
     "south": 30.5,
     "north": 37.5,
-    "resolution_degrees": 0.05,
-    "target_crs": "EPSG:4326",
+    "resolution_metres": 5500,
+    "target_crs": "Lambert conformal conic",
     "subset_after_download": true
   },
   "cds": {
     "dataset": "reanalysis-cerra-single-levels",
     "data_type": "reanalysis",
     "format": "grib",
-    "analysis_hours_utc": ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00"],
-    "forecast_lead_hours": [1, 2, 3],
+    "analysis_hours_utc": [
+      "00:00",
+      "03:00",
+      "06:00",
+      "09:00",
+      "12:00",
+      "15:00",
+      "18:00",
+      "21:00"
+    ],
+    "forecast_lead_hours": [
+      1,
+      2,
+      3
+    ],
     "previous_day_forecast_hour": "21:00",
     "download_previous_day_forecast": true,
     "state_variables": {
@@ -45,9 +58,10 @@
     }
   },
   "processing": {
-    "interpolation": "linear",
-    "circular_variables": ["wdir10"],
-    "state_forecast_lead_hours": [1, 2],
+    "state_forecast_lead_hours": [
+      1,
+      2
+    ],
     "prefer_analysis": true,
     "deaccumulate": true,
     "convert_accumulations_to_hourly_rates": true,
@@ -84,43 +98,31 @@
   },
   "slurm": {
     "account": "climate",
-    "partition": "milan",
+    "partition": "genoa",
     "cpus_per_task": 4,
     "memory": "16G",
-    "time": "04:00:00",
-    "adaptive_time": false,
-    "walltime_policy": {
-      "minimum_samples": 3,
-      "safety_multiplier": 1.3,
-      "startup_seconds": 900,
-      "timeout_multiplier": 1.5
-    },
-    "conda_environment": "wrf-web",
-    "parallel_blocks": 1
+    "time": "24:00:00",
+    "conda_environment": "wrf-web"
   },
   "execution": {
-    "resume": true,
-    "max_attempts": 5,
     "retry_delay_seconds": 300,
-    "stop_on_failure": false,
     "minimum_free_space_gb": 20,
-    "delete_grib_after_validation": true,
-    "retain_failed_block_files": true
+    "delete_grib_after_validation": false
   },
-  "validation": {
-    "check_grib_readability": true,
-    "check_expected_variables": true,
-    "check_hourly_time_axis": true,
-    "check_duplicate_timestamps": true,
-    "check_target_grid": true,
-    "check_netcdf_readability": true,
-    "checksum_algorithm": "sha256"
-  },
-  "logging": {
-    "level": "INFO",
-    "database_events": true,
-    "commit_each_event": true,
-    "log_each_variable": true,
-    "progress_update_interval_seconds": 30
+  "cds_limits": {
+    "official": {
+      "dataset": "reanalysis-cerra-single-levels",
+      "max_fields_per_request": 90000,
+      "max_download_bytes": null,
+      "first_available_date": "1984-09-01",
+      "source": "https://confluence.ecmwf.int/spaces/CKB/pages/174856258/Climate%2BData%2BStore%2BCDS%2Bdocumentation",
+      "catalogue": "https://cds.climate.copernicus.eu/datasets/reanalysis-cerra-single-levels?tab=overview"
+    },
+    "local": {
+      "max_concurrent_requests": 1,
+      "min_submission_interval_seconds": 30,
+      "network_timeout_seconds": 300,
+      "poll_interval_seconds": 30
+    }
   }
 }

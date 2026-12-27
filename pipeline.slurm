@@ -5,6 +5,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=24:00:00
+#SBATCH --open-mode=append
 #SBATCH --output=logs/cerra_%j.out
 #SBATCH --error=logs/cerra_%j.err
 
@@ -46,7 +47,7 @@ grib_ls -V
 # Check the worker's Python dependencies before it records a block attempt.
 python -c "import cdsapi, ecmwf.datastores, eccodes, xarray, numpy, scipy, netCDF4, psycopg, pyproj; print('All Python dependencies OK')"
 
-# Run all remaining stages for this block, using its recorded checkpoint.
+# Process the selected month, reusing verified inputs.
 python -u pipeline_python/pipeline.py \
     --block-id "$BLOCK_ID"
 

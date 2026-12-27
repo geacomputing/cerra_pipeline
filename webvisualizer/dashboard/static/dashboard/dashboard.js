@@ -36,15 +36,8 @@ function fitOutline(outline) {
   map.setView(map.unproject(bounds.getCenter(), 0), zoom);
 }
 
-function outputOutline({south, west, north, east}) {
-  const corners = [[south, west], [south, east], [north, east], [north, west]];
-  return corners.flatMap(([lat, lng], index) => {
-    const [nextLat, nextLng] = corners[(index + 1) % corners.length];
-    return Array.from({length: 32}, (_, i) => [
-      lat + (nextLat - lat) * i / 32,
-      lng + (nextLng - lng) * i / 32,
-    ]);
-  });
+function gridRing(grid) {
+  return grid.geometry.coordinates[0].map(([lng, lat]) => [lat, lng]);
 }
 
 async function loadBasemap() {
@@ -76,8 +69,10 @@ function updateMap() {
   }
   document.querySelector("#latitude").textContent = `${domain.south}° to ${domain.north}°`;
   document.querySelector("#longitude").textContent = `${domain.west}° to ${domain.east}°`;
-  document.querySelector("#resolution").textContent = `${domain.resolution_degrees}°`;
-  document.querySelector("#crs").textContent = domain.target_crs;
+  document.querySelector("#resolution").textContent = `${domain.resolution_metres} m`;
+  const output = JSON.parse(document.querySelector("#output-grid").textContent);
+  document.querySelector("#grid-size").textContent = output
+    ? `${output.properties.points_x} × ${output.properties.points_y}` : "—";
   if (!window.L || !window.proj4) {
     message.textContent = "The map libraries could not be loaded.";
     message.hidden = false;
@@ -91,8 +86,7 @@ function updateMap() {
       scrollWheelZoom: false, preferCanvas: true, zoomSnap: 0.25, minZoom: 0, maxZoom: 12,
     });
     map.createPane("countries").style.zIndex = 350;
-    const nativeRing = nativeGrid.geometry.coordinates[0].map(([lng, lat]) => [lat, lng]);
-    const nativeOutline = L.polygon(nativeRing, {
+    const nativeOutline = L.polygon(gridRing(nativeGrid), {
       color: "#34599e", weight: 2, dashArray: "6 4", fill: false, interactive: false,
     }).addTo(map);
     const fitNative = document.querySelector("#fit-native");
@@ -101,7 +95,6 @@ function updateMap() {
     fitNative.addEventListener("click", showNative);
     fitOutput.addEventListener("click", () => fitOutline(rectangle));
     fitNative.disabled = false;
-    fitOutput.disabled = false;
     showNative();
     loadBasemap();
     L.control.scale({imperial: false}).addTo(map);
@@ -111,12 +104,19 @@ function updateMap() {
     });
   }
 
-  const bounds = [[domain.south, domain.west], [domain.north, domain.east]];
-  const key = JSON.stringify(bounds);
+  const key = JSON.stringify(output);
   if (key !== domainKey) {
     if (rectangle) rectangle.remove();
-    rectangle = L.polygon(outputOutline(domain), {color: "#145b52", weight: 2, fillOpacity: 0.13}).addTo(map);
+    rectangle = output ? L.polygon(gridRing(output), {
+      color: "#145b52", weight: 2, fillOpacity: 0.13, interactive: false,
+    }).addTo(map) : null;
+    document.querySelector("#fit-output").disabled = !rectangle;
     domainKey = key;
+  }
+  if (!output) {
+    message.textContent = "The requested domain has no available CERRA grid points.";
+    message.hidden = false;
+    return;
   }
   message.hidden = true;
 }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Rotate CERRA file logs
+ConditionHost=front02
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/cerra_pipeline
+ExecStart=/usr/bin/python3 %h/cerra_pipeline/pipeline_python/prune_dispatch_log.py
+UMask=0077

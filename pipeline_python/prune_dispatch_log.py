@@ -1,44 +1,60 @@
-"""Keep recent systemd dispatcher checks together in the log."""
-
-import os
-import re
+"""Rotate file logs while keeping open append descriptors valid."""
+from datetime import datetime
+import fcntl
+import json
+from pathlib import Path
+import stat
+import subprocess
 import sys
 import tempfile
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+import time
 
-RETENTION_MINUTES = 90
-TIMESTAMP = re.compile(r"^\[\d{4}-\d{2}-\d{2}T[^\]\s]+\] ")
-START = re.compile(r"^CERRA dispatch(?:er check)? started (\S+)$", re.MULTILINE)
-
-
-def prune(path):
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=RETENTION_MINUTES)
-    contents = path.read_text(errors="replace") if path.exists() else ""
-    starts = list(START.finditer(contents))
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            output.write(f"CERRA dispatcher log retention: {RETENTION_MINUTES} minutes\n\n")
-            for index, start in enumerate(starts):
-                if datetime.fromisoformat(start[1]) >= cutoff:
-                    end = starts[index + 1].start() if index + 1 < len(starts) else len(contents)
-                    record = contents[start.start():end].rstrip("\n").splitlines()
-                    output.write(record[0] + "\n")
-                    for line in record[1:]:
-                        output.write(line + "\n" if TIMESTAMP.match(line) else f"[{start[1]}] {line}\n")
-            output.close()
-            permissions = path.stat().st_mode & 0o777 if path.exists() else 0o644
-            temporary.chmod(permissions)
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+ROOT = Path(__file__).resolve().parents[1]
+MAX_BYTES = 200_000
+MAX_AGE = 7200
 
 
-if __name__ == "__main__":
-    if sys.argv[1] == "--timestamp":
+def rotate(root, now):
+    logs = root / 'logs'
+    state = logs / '.rotation.json'
+    with (logs / '.rotation.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = json.loads(state.read_text()) if state.exists() else {}
+        current = {}
+        due = []
+        paths = [root / 'postgres.log', root / 'telegram_controller/state/dispatcher.log']
+        for pattern in ('*.log', 'cerra_*.out', 'cerra_*.err'):
+            paths.extend(logs.glob(pattern))
+        for path in paths:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size:
+                continue
+            key = f'{info.st_dev}:{info.st_ino}'
+            start = previous.get(key, min(info.st_mtime, now))
+            if info.st_size >= MAX_BYTES or now-start >= MAX_AGE:
+                due.append(path)
+            else:
+                current[key] = start
+        if due:
+            with tempfile.NamedTemporaryFile(mode='w', dir=logs) as config:
+                for path in due:
+                    print(json.dumps(str(path)), '{', file=config)
+                    print('    copytruncate\n    compress\n    rotate 5\n    notifempty\n    missingok\n}', file=config)
+                config.flush()
+                subprocess.run(['/usr/sbin/logrotate', '-f', '-s', '/dev/null', config.name], check=True)
+        if current != previous:
+            temp = state.with_suffix('.tmp')
+            temp.write_text(json.dumps(current))
+            temp.replace(state)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--timestamp']:
         for line in sys.stdin:
-            timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
-            print(f"[{timestamp}] {line}", end="", flush=True)
+            timestamp = datetime.now().astimezone().isoformat(timespec='seconds')
+            print(f'[{timestamp}] {line}', end='', flush=True)
     else:
-        prune(Path(sys.argv[1]))
+        rotate(ROOT, time.time())

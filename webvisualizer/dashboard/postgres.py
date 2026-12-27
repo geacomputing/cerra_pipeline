@@ -1,8 +1,12 @@
 import json
 import os
+from pathlib import Path
 
 import psycopg
 from psycopg.rows import dict_row
+
+
+BLOCK_TIMING = (Path(__file__).resolve().parents[2] / "pipeline_python/block_timing.sql").read_text()
 
 
 def read_pipeline(settings):
@@ -17,7 +21,7 @@ def read_pipeline(settings):
     with psycopg.connect(**options, connect_timeout=timeout, row_factory=dict_row) as conn:
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL statement_timeout = '4s'")
-        blocks = conn.execute("""
+        blocks = conn.execute(f"""
             SELECT id, start_date, end_date, end_date - start_date + 1 AS duration_days,
                    status, attempts, slurm_job_id,
                    started_at, completed_at, error_message,
@@ -28,12 +32,12 @@ def read_pipeline(settings):
                          AND e.status = 'COMPLETED'
                          AND e.message LIKE 'Offline archive and cleanup verified; SHA-256 %'
                    ) AS completed_offline,
-                   (SELECT SUM(e.duration_seconds) FROM pipeline_events e
-                    WHERE e.block_id=b.id AND e.status='COMPLETED'
-                      AND e.step IN ('DOWNLOADING_ANALYSIS','DOWNLOADING_FORECAST',
-                        'DOWNLOADING_PREVIOUS_FORECAST','VALIDATING_GRIB','INTERPOLATING',
-                        'MERGING','VALIDATING_NETCDF','ARCHIVING','CLEANING')) AS stage_seconds
-            FROM blocks b ORDER BY start_date DESC, id DESC
+                   timing.open_step_seconds, timing.stage_seconds, timing.failed_stage_seconds, timing.cds_failures
+            FROM blocks b
+            LEFT JOIN LATERAL (
+                {BLOCK_TIMING}
+            ) timing ON true
+            ORDER BY b.start_date DESC, b.id DESC
         """).fetchall()
         outputs = conn.execute("""
             SELECT count(*) AS files, COALESCE(sum(o.file_size), 0)::bigint AS bytes,

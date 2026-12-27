@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 from cerra_stress import OUTPUT_NAMES, PROVENANCE, check_hourly_stress
+from native_grid import check_grid
 from database import connect, start_step, fail_step
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
@@ -20,44 +21,43 @@ PHYSICAL_BOUNDS = {'t2m': (150, 360), 'skt': (150, 380), 'sp': (25000, 115000),
                    'si10': (-1e-5, 150), 'wdir10': (0, 360), 'r2': (-1, 150)}
 
 
+UNITS = {
+    'si10': 'm s**-1', 'wdir10': 'Degree true', 't2m': 'K', 'skt': 'K',
+    'r2': '%', 'sp': 'Pa', 'ewss': 'N m-2', 'nsss': 'N m-2',
+    'tp': 'kg m-2 s-1', 'eva': 'kg m-2 s-1',
+    **dict.fromkeys(('ssr', 'ssrd', 'str', 'strd', 'sshf', 'slhf'), 'W m-2'),
+}
+
+
 def inspect_file(path, config, start, end):
     """Check the time axis, grid, and variable data, then return a SHA-256 digest."""
-    d = config['domain']; p = config['processing']; cds = config['cds']
+    p = config['processing']; cds = config['cds']
     expected = set(cds['state_variables'].values()) | set(cds['accumulated_variables'].values())
     # Use the next midnight as the exclusive bound to include the final day.
     times = np.arange(np.datetime64(start, 'h'), np.datetime64(end, 'h') + np.timedelta64(24, 'h'), np.timedelta64(p['output_frequency_hours'], 'h'))
     # Check configured variables, coordinates, and hourly timestamps in the NetCDF file.
-    with xr.open_dataset(path, engine='netcdf4') as ds:
+    with xr.open_dataset(path, engine='netcdf4', decode_coords='all') as ds:
         check_hourly_stress(ds, path, config)
-        if set(ds.data_vars) != expected:
+        if set(ds.data_vars) != expected or expected != set(UNITS):
             raise ValueError(f'Variable mismatch: {set(ds.data_vars) ^ expected}')
         if not np.array_equal(ds.time.values, times):
             raise ValueError('Incorrect or duplicate timestamps')
-        for name, lo, hi in [('lon', d['west'], d['east']), ('lat', d['south'], d['north'])]:
-            n = round((hi-lo)/d['resolution_degrees']) + 1
-            axis = np.linspace(lo, hi, n)
-            if ds[name].dims != (name,) or ds[name].shape != axis.shape or not np.allclose(ds[name].values, axis, atol=1e-5, rtol=0):
-                raise ValueError(f'Incorrect {name} axis')
+        check_grid(ds, config)
         for name in sorted(expected):
             a = ds[name]
             # Require the configured numeric type and the three expected dimensions.
-            if set(a.dims) != {'time','lat','lon'} or a.dtype != np.dtype(p['output_dtype']):
+            if a.attrs.get('units') != UNITS[name]:
+                raise ValueError(f'Unexpected units for {name}')
+            if a.dims != ('time','y','x') or a.dtype != np.dtype(p['output_dtype']):
                 raise ValueError(f'Unexpected dimensions or dtype: {name}')
-            missing = total = 0
             for i in range(0, len(times), 24):
                 values = a.isel(time=slice(i,i+24)).values
-                if np.isinf(values).any():
-                    raise ValueError(f'Infinite data: {name}')
-                # Put time first so coverage can be checked for each hourly field independently.
-                values = np.moveaxis(values, a.get_axis_num('time'), 0)
-                if not np.isfinite(values).reshape(values.shape[0], -1).any(axis=1).all():
-                    raise ValueError(f'Empty hourly field: {name}')
+                if not np.isfinite(values).all():
+                    raise ValueError(f'Nonfinite data: {name}')
                 if name in PHYSICAL_BOUNDS:
                     lo, hi = PHYSICAL_BOUNDS[name]
                     if ((values < lo) | (values > hi)).any():
                         raise ValueError(f'Implausible {name} outside [{lo}, {hi}]')
-                missing += np.isnan(values).sum(); total += values.size
-            print(f'{name}: missing={missing/total:.2%}', flush=True)
     return checksum(path)
 
 
@@ -86,10 +86,10 @@ def validation_signature(config):
 
 
 def check_archived_stress(path, config):
-    """Check current stress metadata even when an existing checksum can be reused."""
-    if OUTPUT_NAMES.intersection(config['cds']['accumulated_variables'].values()):
-        with xr.open_dataset(path, engine='netcdf4', decode_times=False) as ds:
-            check_hourly_stress(ds, path, config)
+    """Check grid and stress metadata even when reusing an existing checksum."""
+    with xr.open_dataset(path, engine='netcdf4', decode_times=False, decode_coords='all') as ds:
+        check_grid(ds, config)
+        check_hourly_stress(ds, path, config)
 
 
 def validated_digest(conn, block_id, config):
@@ -102,7 +102,7 @@ def validated_digest(conn, block_id, config):
     return row[0] if row else None
 
 
-def verify_block(block_id, config):
+def verify_block(block_id, config, reference=None):
     """Checkpoint scientific validation before the archive copy begins."""
     with connect() as conn:
         start, end, status = conn.execute('SELECT start_date,end_date,status FROM blocks WHERE id=%s',
@@ -112,7 +112,18 @@ def verify_block(block_id, config):
     source, _ = output_paths(config, block_id, start, end)
     event = start_step(block_id, 'VALIDATING_NETCDF')
     try:
+        from datetime import datetime
+        from scientific_checks import Reference, check_direction
+        if reference is None:
+            from download_cerra import requests, download_folder
+            from merge_cerra import verify_grib
+            reference = Reference()
+            for _, key, req in requests(config, start, end):
+                verify_grib(download_folder(config, block_id)/(key+'.grib'), req, config, reference)
         digest = inspect_file(source, config, start, end)
+        with xr.open_dataset(source, decode_coords='all') as ds:
+            reference.check(ds, datetime.combine(start, datetime.min.time()), config)
+            check_direction(ds)
         with connect() as conn:
             conn.execute("""
                 UPDATE pipeline_events SET status='COMPLETED', completed_at=NOW(),

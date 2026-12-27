@@ -1,8 +1,11 @@
 import os
+import sys
 from pathlib import Path
 from secrets import token_urlsafe
 
 BASE_DIR = Path(__file__).resolve().parents[1]
+# Reuse the pipeline grid calculation when Django starts from webvisualizer/.
+sys.path.append(str(BASE_DIR.parent))
 CONFIG_PATH = Path(os.environ.get("CERRA_CONFIG", BASE_DIR.parent / "config.json"))
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or token_urlsafe(48)

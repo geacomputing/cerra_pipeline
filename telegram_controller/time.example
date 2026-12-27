@@ -1,0 +1,2 @@
+systemctl --user start cerra-telegram.timer
+systemctl --user status cerra-telegram.timer cerra-telegram.service

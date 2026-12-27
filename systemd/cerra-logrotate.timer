@@ -1,0 +1,10 @@
+[Unit]
+Description=Check CERRA log size and age every 30 seconds
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

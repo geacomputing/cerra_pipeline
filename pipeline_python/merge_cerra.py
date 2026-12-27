@@ -1,4 +1,4 @@
-"""Assemble remapped CERRA analyses and forecasts into hourly NetCDF data.
+"""Assemble cropped CERRA analyses and forecasts into hourly NetCDF data.
 
 Marco Miani - The Cyprus Institute - 2026
 """
@@ -13,6 +13,7 @@ from cerra_stress import HOURLY_METADATA, PARAMETERS, PROVENANCE, require_stress
 from database import connect, start_step, complete_step, fail_step, update_block_status
 from download_cerra import requests
 from process_cerra import open_remap
+from native_grid import check_grid
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
 
@@ -50,11 +51,13 @@ def valid_times(inventory):
                             for _, ref, lead in inventory}))
 
 
-def verify_grib(path, req, config):
+def verify_grib(path, req, config, reference=None):
     """Check the GRIB inventory and return its sorted unique valid times."""
     import eccodes as ec
     # Translate CDS names into the short names expected in decoded GRIB messages.
     flux = {grib_names(config)[variable] for variable in config['cds']['accumulated_variables']}
+    if reference is not None:
+        reference.begin(path, config)
     seen = set()
     try:
         with open(path, 'rb') as f:
@@ -76,7 +79,14 @@ def verify_grib(path, req, config):
                     key = (name, ref, lead)
                     if key in seen:
                         raise GRIBInventoryError(f'{context}: duplicate GRIB message')
-                    ec.codes_get_values(g)
+                    if name in PARAMETERS.values():
+                        if (ec.codes_get(g, 'uvRelativeToGrid') != 1 or
+                                ec.codes_get(g, 'paramId') not in PARAMETERS or
+                                ec.codes_get(g, 'scanningMode') != 64):
+                            raise ValueError(f'{context}: unsupported stress basis or scan')
+                    values = ec.codes_get_values(g)
+                    if reference is not None:
+                        reference.capture(ec, g, key, values)
                     seen.add(key)
                 finally:
                     ec.codes_release(g)
@@ -90,10 +100,18 @@ def verify_grib(path, req, config):
     return valid_times(seen)
 
 
+def canonical_wind_direction(direction):
+    """Wrap only the observed GRIB packing overshoot, preserving all other checks."""
+    # The source uses a 2**-7 degree step. Half a step is the rounding bound.
+    # An angle just above 360 is equivalent to the same angle minus one turn.
+    overshoot = (direction > 360) & (direction <= 360 + 2**-8)
+    return direction.where(~overshoot, direction - 360)
+
+
 def checked_concat(arrays):
     """Join datasets on matching grids and reject duplicate timestamps."""
     # Require exact agreement on non-time dimensions before combining files.
-    a = xr.concat(arrays, dim='time', join='exact').sortby('time')
+    a = xr.concat(arrays, dim='time', join='exact', coords='minimal', compat='equals').sortby('time')
     if not a.get_index('time').is_unique:
         raise ValueError('Duplicate timestamps')
     return a
@@ -103,7 +121,16 @@ def validate_temporal_settings(config):
     """Require the cycles and accumulation convention implemented by the hourly merge."""
     p = config['processing']
     cds = config['cds']
-    if (cds['forecast_lead_hours'] != [1,2,3] or p['state_forecast_lead_hours'] != [1,2] or cds['analysis_hours_utc'] != [f'{h:02d}:00' for h in range(0,24,3)] or cds['previous_day_forecast_hour'] != '21:00' or not cds['download_previous_day_forecast'] or not p['prefer_analysis'] or not p['deaccumulate'] or not p['convert_accumulations_to_hourly_rates'] or p['accumulation_interval_seconds'] != 3600 or p['output_frequency_hours'] != 1 or p['flux_timestamp'] != 'interval_end'):
+    if cds['dataset'] != 'reanalysis-cerra-single-levels':
+        raise ValueError('Stress convention is specific to CERRA single levels')
+    if (cds['forecast_lead_hours'] != [1, 2, 3]
+            or p['state_forecast_lead_hours'] != [1, 2]
+            or cds['analysis_hours_utc'] != [f'{h:02d}:00' for h in range(0, 24, 3)]
+            or cds['previous_day_forecast_hour'] != '21:00'
+            or not cds['download_previous_day_forecast'] or not p['prefer_analysis']
+            or not p['deaccumulate'] or not p['convert_accumulations_to_hourly_rates']
+            or p['accumulation_interval_seconds'] != 3600 or p['output_frequency_hours'] != 1
+            or p['flux_timestamp'] != 'interval_end'):
         raise ValueError('Unsupported temporal configuration')
 
 
@@ -137,28 +164,29 @@ def merge_block(block_id, config, dry_run=False):
             inventory = request_inventory(req, config)
             times = valid_times(inventory)
             ds = open_remap(tmp / f'{key}.nc'); opened.append(ds)
+            mapping = check_grid(ds, config)
+            if ds.attrs['source_grid'] != opened[0].attrs['source_grid']:
+                raise ValueError('Different native grids across products')
             stress_names = {name for name, _, _ in inventory} & set(PARAMETERS.values())
             if stress_names:
                 require_stress_provenance(ds.attrs, tmp / f'{key}.nc')
                 if not stress_names.issubset(ds.data_vars):
-                    raise ValueError(f'{key}: missing remapped stress components')
-            # Cross-check each remapped time axis against its original request.
+                    raise ValueError(f'{key}: missing cropped stress components')
+            # Cross-check each cropped time axis against its original request.
             if not np.array_equal(ds.time.values.astype('datetime64[ns]'),times):
                 raise ValueError(f'CDO time axis differs from GRIB: {key}')
             # Keep the existing output aliases.
             groups[kind].append(ds.rename({native: output for native, output in output_names.items()
                                            if native in ds}))
         state = list(cds['state_variables'].values()); flux = list(cds['accumulated_variables'].values())
-        names = [v for v in state if v!='wdir10'] + ['wind_sin','wind_cos']
+        names = state
         an = checked_concat([ds[names] for ds in groups['analysis']])
         fc = checked_concat([ds[names] for ds in groups['forecast']])
         # Use the analyses at cycle times and forecasts at the intervening hours.
         fc = fc.isel(time=np.flatnonzero(fc.time.dt.hour.values % 3 != 0))
         result = checked_concat([an,fc])
-        # Recover degrees from the two remapped components and mask near-zero vector magnitudes.
-        result['wdir10'] = (np.rad2deg(np.arctan2(result.wind_sin,result.wind_cos)) % 360).where(np.hypot(result.wind_sin,result.wind_cos)>1e-8)
-        result.wdir10.attrs['units']='degree'
-        result = result.drop_vars(['wind_sin','wind_cos'])
+        if 'wdir10' in result:
+            result['wdir10'] = canonical_wind_direction(result['wdir10'])
         # Include the preceding cycle to compute the first interval ending at midnight.
         acc = checked_concat([ds[flux] for ds in groups['previous_forecast']+groups['forecast']])
         for v in flux:
@@ -184,8 +212,12 @@ def merge_block(block_id, config, dry_run=False):
         if set(result.data_vars)!=set(state+flux): raise ValueError('Unexpected output variables')
         # Write an intermediate file and reopen it before making it available for publication.
         partial = target.with_suffix('.part.nc')
+        result.attrs['source_grid'] = opened[0].attrs['source_grid']
+        for field in result.data_vars.values():
+            field.encoding.pop('grid_mapping', None)
+            field.attrs['grid_mapping'] = mapping
         result.to_netcdf(partial,engine='netcdf4',format=p['output_format'],encoding={v:{'dtype':p['output_dtype'],'zlib':True,'complevel':p['compression_level']} for v in result.data_vars})
-        with xr.open_dataset(partial) as check:
+        with xr.open_dataset(partial, decode_coords='all') as check:
             if not np.array_equal(check.time.values,expected) or set(check.data_vars)!=set(state+flux): raise ValueError('Intermediate output validation failed')
         partial.replace(target)
         complete_step(event); update_block_status(block_id,'MERGED')

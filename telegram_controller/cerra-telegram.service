@@ -1,0 +1,12 @@
+[Unit]
+Description=CERRA Telegram controller single pass
+ConditionHost=front02
+ConditionPathExists=%h/cerra_pipeline/telegram_controller/.env
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/cerra_pipeline/telegram_controller
+ExecStart=%h/venvs/cerra-telegram/bin/python %h/cerra_pipeline/telegram_controller/dispatcher.py
+Environment=PATH=/usr/bin:/bin
+UMask=0077
+TimeoutStartSec=90s
