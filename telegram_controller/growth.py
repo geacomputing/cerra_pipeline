@@ -1,4 +1,10 @@
-"""Sample logical file sizes once per minute under the dispatcher's process lock."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Sample logical file sizes once per minute under the dispatcher's process lock.
+
 import json
 from pathlib import Path
 import time

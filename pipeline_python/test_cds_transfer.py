@@ -1,4 +1,9 @@
-"""Regression cases for a truncated response and invalid resume validators."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Regression cases for a truncated response and invalid resume validators.
 
 from contextlib import contextmanager
 import hashlib

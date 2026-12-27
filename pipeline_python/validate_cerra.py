@@ -1,7 +1,9 @@
-"""Validate hourly CERRA NetCDF data and publish it with a checksum.
+"""Tools for downloading and processing hourly CERRA blocks.
 
 Marco Miani - The Cyprus Institute - 2026
 """
+
+# Validate hourly CERRA NetCDF data and publish it with a checksum.
 
 import argparse
 import hashlib

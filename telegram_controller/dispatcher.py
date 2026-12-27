@@ -1,4 +1,10 @@
-"""One Telegram inbox pass. Run periodically on the CERRA front node."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# One Telegram inbox pass. Run periodically on the CERRA front node.
+
 import argparse
 from contextlib import closing, contextmanager
 import fcntl

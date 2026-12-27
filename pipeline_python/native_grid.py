@@ -1,4 +1,9 @@
-"""Rectangular slices of CERRA's native Lambert grid."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Rectangular slices of CERRA's native Lambert grid.
 
 from functools import lru_cache
 import json

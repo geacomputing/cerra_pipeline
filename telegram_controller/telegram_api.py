@@ -1,4 +1,10 @@
-"""Small HTTPS client. Network exceptions never include a token or a response body."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Small HTTPS client. Network exceptions never include a token or a response body.
+
 import http.client
 import json
 import uuid

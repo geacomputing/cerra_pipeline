@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
 import os
 import sys
 

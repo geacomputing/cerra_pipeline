@@ -1,7 +1,9 @@
-"""Track CERRA blocks, processing attempts, and stage events in PostgreSQL.
+"""Tools for downloading and processing hourly CERRA blocks.
 
 Marco Miani - The Cyprus Institute - 2026
 """
+
+# Track CERRA blocks, processing attempts, and stage events in PostgreSQL.
 
 import json
 import os

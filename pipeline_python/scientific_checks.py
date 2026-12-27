@@ -1,4 +1,10 @@
-"""Independent, time-keyed raw observations and a Mediterranean direction check."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Independent, time-keyed raw observations and a Mediterranean direction check.
+
 from datetime import timedelta
 import numpy as np
 from native_grid import bounds, crop, source_grid

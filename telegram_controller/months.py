@@ -1,4 +1,9 @@
-"""Calendar-month queue operations for the private Telegram controller."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Calendar-month queue operations for the private Telegram controller.
 
 from calendar import monthrange
 from collections import defaultdict

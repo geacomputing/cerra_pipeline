@@ -1,7 +1,9 @@
-"""Build CDS requests and stage validated GRIB downloads for a CERRA block.
+"""Tools for downloading and processing hourly CERRA blocks.
 
 Marco Miani - The Cyprus Institute - 2026
 """
+
+# Build CDS requests and stage validated GRIB downloads for a CERRA block.
 
 import calendar
 import time

@@ -1,3 +1,8 @@
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
 from contextlib import closing
 from pathlib import Path
 import tempfile

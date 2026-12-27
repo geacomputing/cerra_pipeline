@@ -1,5 +1,9 @@
-"""Rotate CERRA's accumulated surface momentum flux on the native GRIB grid."""
+"""Tools for downloading and processing hourly CERRA blocks.
 
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Rotate CERRA's accumulated surface momentum flux on the native GRIB grid.
 
 import numpy as np
 

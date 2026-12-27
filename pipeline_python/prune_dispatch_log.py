@@ -1,4 +1,10 @@
-"""Rotate file logs while keeping open append descriptors valid."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Rotate file logs while keeping open append descriptors valid.
+
 from datetime import datetime
 import fcntl
 import json

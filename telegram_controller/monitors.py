@@ -1,4 +1,10 @@
-"""Read-only Telegram views for pipeline advancement."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Read-only Telegram views for pipeline advancement.
+
 from datetime import datetime
 from html import escape
 import shutil

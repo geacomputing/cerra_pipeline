@@ -1,7 +1,9 @@
-"""Crop downloaded CERRA data on the native Lambert grid.
+"""Tools for downloading and processing hourly CERRA blocks.
 
 Marco Miani - The Cyprus Institute - 2026
 """
+
+# Crop downloaded CERRA data on the native Lambert grid.
 
 import argparse
 import json

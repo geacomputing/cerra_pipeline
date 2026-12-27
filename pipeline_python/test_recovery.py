@@ -1,4 +1,10 @@
-"""Calendar, native GRIB and time alignment regression tests."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Calendar, native GRIB and time alignment regression tests.
+
 from datetime import date, datetime
 import json
 from pathlib import Path

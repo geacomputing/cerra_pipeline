@@ -1,7 +1,9 @@
-"""Assemble cropped CERRA analyses and forecasts into hourly NetCDF data.
+"""Tools for downloading and processing hourly CERRA blocks.
 
 Marco Miani - The Cyprus Institute - 2026
 """
+
+# Assemble cropped CERRA analyses and forecasts into hourly NetCDF data.
 
 import argparse
 import json

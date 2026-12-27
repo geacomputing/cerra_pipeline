@@ -1,4 +1,9 @@
-"""Receive a CDS asset without losing progress on an interrupted HTTP response."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Receive a CDS asset without losing progress on an interrupted HTTP response.
 
 from dataclasses import asdict, dataclass
 import hashlib

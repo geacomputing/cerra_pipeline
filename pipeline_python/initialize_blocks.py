@@ -1,7 +1,9 @@
-"""Generate and register inclusive CERRA date blocks from the pipeline configuration.
+"""Tools for downloading and processing hourly CERRA blocks.
 
 Marco Miani - The Cyprus Institute - 2026
 """
+
+# Generate and register inclusive CERRA date blocks from the pipeline configuration.
 
 import json
 import argparse

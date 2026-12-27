@@ -1,4 +1,10 @@
-"""Read-only queries for the CERRA schema. Import the pipeline's connection settings."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Read-only queries for the CERRA schema. Import the pipeline's connection settings.
+
 from contextlib import contextmanager
 import hashlib
 import json

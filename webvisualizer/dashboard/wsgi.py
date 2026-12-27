@@ -1,3 +1,8 @@
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
 import os
 
 from django.core.wsgi import get_wsgi_application

@@ -1,4 +1,9 @@
-"""Private bot confirmation tests. DB cases require an explicit disposable test DSN."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Private bot confirmation tests. DB cases require an explicit disposable test DSN.
 
 from datetime import date
 import os

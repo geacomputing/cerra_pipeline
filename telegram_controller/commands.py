@@ -1,4 +1,10 @@
-"""Registry and locally executed CERRA command handlers."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Registry and locally executed CERRA command handlers.
+
 from calendar import monthrange
 from html import escape
 from datetime import datetime

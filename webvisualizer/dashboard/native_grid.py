@@ -1,4 +1,9 @@
-"""Outer grid-point perimeters in the native CERRA Lambert projection."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Outer grid-point perimeters in the native CERRA Lambert projection.
 
 import json
 from functools import cache

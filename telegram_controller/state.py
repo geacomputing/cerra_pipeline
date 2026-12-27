@@ -1,4 +1,10 @@
-"""Private SQLite inbox. Each update is committed before its offset can be used."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Private SQLite inbox. Each update is committed before its offset can be used.
+
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3

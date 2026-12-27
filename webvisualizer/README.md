@@ -1,50 +1,102 @@
-# CERRA Pipeline Monitor
+# CERRA · Pipeline monitor
 
-A read-only Django dashboard for the CERRA processing domain, PostgreSQL block and stage records, Slurm queue and accounting, dispatcher schedule, and storage. The monitoring panel refreshes every 30 seconds and preserves the map view.
+[Pipeline guide](../README.md) · [Telegram controller](../telegram_controller/README.md) · [Map guide](#read-the-map) · [Snapshot API](#snapshot-api)
 
-## 1. Start Django on the HPC
+The read-only Django dashboard brings together the native CERRA grid, PostgreSQL run history, Slurm activity, dispatcher schedule and storage. The monitoring panel refreshes every **30 seconds** while preserving the map view.
+
+> **Access** — The development server has no application login. Keep it bound to loopback and use an SSH tunnel from your laptop.
+
+## Open the dashboard
+
+### 1. Start Django on the HPC
+
+Choose a node that can read the pipeline files and reach PostgreSQL. Use the dispatcher account on `front02` to see its systemd user timer. Slurm monitoring uses `squeue` and `sacct`.
 
 ```bash
 cd /nvme/h/mmiani/cerra_pipeline/webvisualizer
 conda activate wrf-web
-DJANGO_DEBUG=1 python manage.py runserver 127.0.0.1:8000
+python manage.py runserver 127.0.0.1:8000
 ```
 
-## 2. Open the SSH tunnel on your laptop
+<details>
+<summary>First installation or a separate Python environment</summary>
+
+From the `webvisualizer` directory, install the [dashboard dependencies](requirements.txt) and run Django in the new environment.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python manage.py runserver 127.0.0.1:8000
+```
+
+Django reads the existing CERRA database. No separate database or migrations are needed.
+
+</details>
+
+### 2. Open a tunnel on your laptop
 
 ```bash
 ssh -N -T -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8000 mmiani@cyclone.hpcf.cyi.ac.cy
 ```
 
-Keep both commands running and open [http://127.0.0.1:18080/](http://127.0.0.1:18080/) on your laptop. The SSH connection must reach the HPC node where Django is running.
+Keep both terminals open and visit **[the dashboard](http://127.0.0.1:18080/)**. The SSH session must land on the same host as Django. If your login address distributes sessions across nodes, connect to the specific host through your usual SSH route.
 
-## Install dependencies
+## Read the map
 
-Run on a node that can reach the pipeline PostgreSQL server and read the pipeline filesystem. For Slurm status, run as the dispatcher account on a node with `squeue` and `sacct` on its path. To show the systemd timer status, run Django as the dispatcher account on the node hosting `cerra-dispatch.timer`.
+| Map feature | Meaning |
+| --- | --- |
+| Blue dashed outline | Outer grid points of the full 1069 × 1069 CERRA grid at 5.5 km spacing |
+| Green rectangle | Outer grid points of the native crop used for hourly NetCDF output |
+| Cursor readout | Geographic longitude and latitude in degrees |
+| Grid controls | Fit the view to the full grid or to the crop |
+
+The map uses the native Lambert conformal conic projection. The crop follows grid rows and columns, so its edges can extend beyond the geographic bounds in [config.json](../config.json). See the [grid calculations](dashboard/native_grid.py) and [ECMWF CERRA product guide](https://confluence.ecmwf.int/spaces/CKB/pages/272323672/Copernicus%2BEuropean%2BRegional%2BReAnalysis%2BCERRA%2Bproduct%2Buser%2Bguide).
+
+The browser loads Leaflet and Proj4js from CDNs. Django serves the bundled public-domain [Natural Earth country boundaries](https://www.naturalearthdata.com/downloads/50m-cultural-vectors/50m-admin-0-countries-2/) at 1:50 million scale, version 5.1.1. The basemap needs no tile service or API key.
+
+## Interpret the panels
+
+| Panel | What to look for |
+| --- | --- |
+| Coverage | Registered days, gaps and overlaps within the configured period. Telegram can register months outside that period. |
+| Queue and dispatcher | Timer state, next scheduled check and live jobs. A paused timer can coexist with a running job. |
+| Runs and stages | Completed and failed stage time across attempts. Nested transfer events are excluded to avoid counting the same work twice. |
+| Climate Data Store | Request limits, CDS IDs and recorded transfer failures. Retries continue while scheduling is active. |
+| Storage | Filesystem capacity, tracked output sizes and projected storage. Paths on the same filesystem share its free-space figure. |
+
+**Time estimates** use processing time per day from completed blocks and the remaining registered days. They exclude queue delays. Storage estimates use validated bytes per day where available and otherwise fall back to uncompressed field volume.
+
+The dashboard displays local Nicosia time. NetCDF timestamps remain UTC. Queue changes happen through the [Telegram controller](../telegram_controller/README.md#manage-months) or the pipeline commands.
+
+## Configuration
+
+| Setting | Purpose |
+| --- | --- |
+| `CERRA_CONFIG` | Absolute path to a different configuration. The default is the parent checkout's `config.json`. |
+| `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGCONNECT_TIMEOUT` | Override the pipeline's PostgreSQL connection settings. |
+| `PGPASSFILE` | Specify a private password file instead of the default `~/.pgpass`. |
+| `CERRA_SLURM_USER` | Monitor another Slurm account if permitted. |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames. Defaults to local addresses. |
+
+Each [PostgreSQL snapshot](dashboard/postgres.py) uses a read-only transaction. A role with `SELECT` on `blocks`, `downloads`, `outputs` and `pipeline_events` is sufficient.
+
+## Snapshot API
+
+| Route | Response |
+| --- | --- |
+| [`/`](http://127.0.0.1:18080/) | Complete dashboard and map |
+| [`/health`](http://127.0.0.1:18080/health) | Django process health only |
+| [`/monitor/`](http://127.0.0.1:18080/monitor/) | HTML fragment used for panel refreshes |
+| [`/api/v1/snapshot/`](http://127.0.0.1:18080/api/v1/snapshot/) | JSON with domain, blocks, stages, jobs, storage, timer and unavailable sources |
+
+If a panel is empty, check the [snapshot](dashboard/snapshot.py) for unavailable sources. A healthy Django process can still have a missing PostgreSQL connection, unavailable Slurm commands or an inaccessible systemd user session.
+
+## Local checks
+
+Run these commands from `webvisualizer` with the dashboard environment active.
 
 ```bash
-cd /nvme/h/mmiani/cerra_pipeline/webvisualizer
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+python manage.py check
+python manage.py test
 ```
-
-If you use this virtual environment, run the Django command in step 1 with `.venv` active. This development server has no application login.
-
-The browser loads Leaflet and Proj4js from CDNs. Django serves the bundled public-domain Natural Earth 1:50 million country polygons, version 5.1.1, clipped to a broad region around CERRA. The basemap requires no tile service or API key. [Natural Earth country boundaries](https://www.naturalearthdata.com/downloads/50m-cultural-vectors/50m-admin-0-countries-2/)
-
-The map uses the native CERRA Lambert Conformal Conic projection. The blue dashed square traces the outer grid points of the 1069 × 1069 grid at 5.5 km spacing. The green rectangle traces the outer grid points of the pipeline’s native Lambert crop. Its edges align with the blue grid and may extend beyond the requested geographic bounds. Cursor coordinates are shown in degrees. Use the buttons below the map to zoom to either grid. [ECMWF CERRA product user guide, §5.1.5](https://confluence.ecmwf.int/spaces/CKB/pages/272323672/Copernicus%2BEuropean%2BRegional%2BReAnalysis%2BCERRA%2Bproduct%2Buser%2Bguide)
-
-## Data sources and settings
-
-- Django reads the parent checkout's `config.json` by default. Set `CERRA_CONFIG` to an absolute path for another pipeline configuration. The domain, resolution, monitored paths, and expected output parameters come from this file.
-- PostgreSQL connection settings follow the pipeline's `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGCONNECT_TIMEOUT` overrides. Use a PostgreSQL role with SELECT privileges on `blocks`, `downloads`, `outputs`, and `pipeline_events` if one is available. Use `~/.pgpass` or `PGPASSFILE` for credentials. Every snapshot runs in a read-only PostgreSQL transaction. Django requires neither migrations nor a separate database.
-- Slurm is queried as the current operating-system user by default. Set `CERRA_SLURM_USER` to monitor another user's queue if permitted. Dashboard timestamps are shown in Nicosia time (EET or EEST). The dispatcher scheduler shows the systemd timer's active state, enablement, and next check.
-- Storage shows free, used, and total filesystem space for the GRIB, temporary, and output paths, grouping paths on the same filesystem. PostgreSQL file sizes reflect tracked records. The project estimates final storage from validated bytes per day where available and otherwise reports uncompressed field volume.
-- Block progress shows registered coverage and flags gaps or overlaps within the configured dates. **On hold** counts blocks that require intervention. **Awaiting retry** counts recoverable blocks, whether they are waiting for their retry deadline or ready for the next dispatch. Block details show distinct Slurm submissions and recorded CDS failures, rather than the worker's retry-budget counter. Failed Slurm allocations remain visible in the history after a block is retried.
-- The Climate Data Store panel reads the `cds_limits` section of `config.json`. It shows official request limits, local retry settings, and recorded CDS IDs, retry deadlines, and errors for unfinished blocks. The recovery history lists checkpoint changes, Slurm timeouts, and preflight rejections.
-- Block details report completed and failed stage time separately across attempts. Nested CDS wait and transfer events are excluded from those totals so their parent download stage is counted once. The projection uses stage time per day from completed blocks and the number of registered days in unfinished blocks. Queue delays are excluded.
-
-## API
-
-`GET /api/v1/snapshot/` returns the same read-only snapshot as JSON for a future React client. It contains the domain and relevant configuration, block counts and records, stage statistics, failed Slurm runs, recovery events, CDS request state, storage estimates, dispatcher timer status, the latest dispatch attempt, queued worker jobs, and a list of unavailable sources. Sources with available data remain visible if PostgreSQL or Slurm is unavailable.

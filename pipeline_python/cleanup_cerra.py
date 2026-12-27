@@ -1,7 +1,9 @@
-"""Verify published CERRA outputs and clean up their working files.
+"""Tools for downloading and processing hourly CERRA blocks.
 
 Marco Miani - The Cyprus Institute - 2026
 """
+
+# Verify published CERRA outputs and clean up their working files.
 
 import argparse
 import errno

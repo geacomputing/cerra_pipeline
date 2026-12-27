@@ -1,4 +1,10 @@
-"""One timer tick submits at most one eligible month."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# One timer tick submits at most one eligible month.
+
 import argparse
 import getpass
 import json

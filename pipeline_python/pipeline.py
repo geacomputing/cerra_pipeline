@@ -1,4 +1,10 @@
-"""Process one queued month. The timer retries unfinished work indefinitely."""
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
+# Process one queued month. The timer retries unfinished work indefinitely.
+
 import argparse
 import json
 import os

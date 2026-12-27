@@ -1,3 +1,8 @@
+"""Tools for downloading and processing hourly CERRA blocks.
+
+Marco Miani - The Cyprus Institute - 2026
+"""
+
 from django.conf import settings
 from django.http import FileResponse, JsonResponse
 from django.shortcuts import render
