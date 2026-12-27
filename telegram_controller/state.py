@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
+import secrets
+import time
 
 
 def now():
@@ -27,8 +29,27 @@ class Inbox:
                 response_status TEXT NOT NULL DEFAULT 'pending',
                 error TEXT
             );
+            CREATE TABLE IF NOT EXISTS confirmations (
+                token TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+                expires INTEGER NOT NULL, proposal TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
+
+    def propose(self, user, proposal):
+        token = secrets.token_hex(12)
+        with self.db:
+            self.db.execute("DELETE FROM confirmations WHERE expires<=?", (time.time(),))
+            self.db.execute("INSERT INTO confirmations VALUES (?,?,?,?)",
+                            (token, user, time.time()+300, json.dumps(proposal)))
+        return token
+
+    def consume(self, user, token):
+        with self.db:
+            row = self.db.execute("""DELETE FROM confirmations WHERE token=? AND user_id=?
+                                   AND expires>? RETURNING proposal""",
+                                  (token, user, time.time())).fetchone()
+        return json.loads(row[0]) if row else None
 
     def bind(self, bot_id):
         previous = self.get("bot_id")

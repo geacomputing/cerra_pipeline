@@ -17,6 +17,8 @@ All pipeline settings, including CDS request limits, live in [config.json](confi
 
 Activate the configured Conda environment for Python commands. The Slurm script loads CDO and ecCodes. Keep CDS credentials in ~/.cdsapirc and PostgreSQL credentials in ~/.pgpass. PostgreSQL environment variables override the database connection defaults. The installed timer runs dispatch.sh with --apply. Pausing leaves an existing job running.
 
+Manage the PostgreSQL queue from Telegram with /queue, /calendar, /add, /remove and /reprocess. See the [confirmation and file handling rules](telegram_controller/README.md#manage-months). These commands leave the configured initial period unchanged.
+
 The Telegram command /start shows scheduling, coverage and waiting dates. /status adds live details. Use /transfers for download speed, /errors for recent failures and /dispatch_status to inspect the timer. /dispatch_stop and /dispatch_start control new submissions.
 
 ## Retry behavior

@@ -180,3 +180,25 @@ class ScientificTests(unittest.TestCase):
         ds['ewss'] *= -1
         with self.assertRaises(ValueError):
             check_direction(ds)
+
+
+class ReplacementTests(unittest.TestCase):
+    def test_existing_archive_survives_failed_replacement(self):
+        from unittest.mock import MagicMock, patch
+        import validate_cerra as validation
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = Path(folder)/'new.nc', Path(folder)/'old.nc'
+            source.write_bytes(b'new')
+            target.write_bytes(b'old')
+            conn = MagicMock()
+            conn.__enter__.return_value = conn
+            conn.execute.return_value.fetchone.side_effect = [(START, END, 'VERIFIED'), (1,)]
+            with (patch.object(validation, 'connect', return_value=conn),
+                  patch.object(validation, 'output_paths', return_value=(source, target)),
+                  patch.object(validation, 'validated_digest', return_value=validation.checksum(source)),
+                  patch.object(validation, 'start_step'), patch.object(validation, 'fail_step'),
+                  patch.object(validation, 'record_output', side_effect=RuntimeError('commit failed'))):
+                with self.assertRaisesRegex(RuntimeError, 'commit failed'):
+                    validation.archive_block(1, {})
+            self.assertEqual(target.read_bytes(), b'old')
+            self.assertEqual(source.read_bytes(), b'new')

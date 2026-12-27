@@ -15,7 +15,10 @@ import tempfile
 import time
 
 from cerra_db import completed_file, UPLOAD_LIMIT
-from commands import COMMANDS, MENU
+from commands import COMMANDS, MENU, queue_states
+import months
+from cerra_db import UserError
+from psycopg import Error as DatabaseError
 import growth
 from state import Inbox
 from telegram_api import Telegram, TelegramError
@@ -24,6 +27,7 @@ from telegram_api import Telegram, TelegramError
 HERE = Path(__file__).resolve().parent
 LOG = logging.getLogger("cerra.telegram")
 VIEWS = {
+    "queue": "📅 Queue",
     "dispatch_status": "⏯ Scheduler", "help": "Help",
     "timeline": "📊 Timeline",
     "cerra": "📊 Overview", "status": "🔎 Live details", "downloads": "📥 Recent", "progress": "📈 Progress", "errors": "⚠️ Errors",
@@ -66,6 +70,8 @@ def decode(update, authorized_user, bot_username):
     if callback:
         data = callback.get("data", "")
         namespace, _, view = data.partition(":")
+        if namespace in {"confirm", "cancel"} and re.fullmatch(r"[a-f0-9]{24}", view):
+            return user_id, "_decision", [namespace, view], chat["id"], callback["id"], message["message_id"], "pending"
         if namespace == "bars" and re.fullmatch(r"[1-9][0-9]{0,8}", view):
             return user_id, "bars", [view], chat["id"], callback["id"], message["message_id"], "pending"
         if namespace in {"cerra", "refresh"} and view in VIEWS and (namespace != "refresh" or view != "report"):
@@ -86,7 +92,7 @@ def decode(update, authorized_user, bot_username):
 
 def keyboard(view, page=1, pages=1):
     if view == "cerra":
-        groups = [("status", "transfers"), ("progress", "errors"), ("dispatch_status", "help")]
+        groups = [("queue", "status", "transfers"), ("progress", "errors"), ("dispatch_status", "help")]
     elif view in {"timeline", "bars", "growth", "transfers", "downloads", "footprint"}:
         groups = [("transfers", "timeline"), ("growth", "footprint"), ("bars", "downloads")]
     else:
@@ -154,7 +160,13 @@ def deliver(api, row, result, workspace):
         payload = {"chat_id": chat_id, "text": chunk}
         if result.get("html"):
             payload["parse_mode"] = "HTML"
-        if index == 0 and (callback or result.get("dashboard")):
+        if index == 0 and result.get("token"):
+            token = result["token"]
+            payload["reply_markup"] = {"inline_keyboard": [[
+                {"text": "Confirm", "callback_data": "confirm:"+token},
+                {"text": "Cancel", "callback_data": "cancel:"+token},
+            ]]}
+        elif index == 0 and (callback or result.get("dashboard")):
             view = row["command"] if row["command"] in VIEWS else "cerra"
             payload["reply_markup"] = keyboard(view, result.get("page", 1), result.get("pages", 1))
         if callback and index == 0:
@@ -184,11 +196,24 @@ def process(api, inbox, row, directory):
         else:
             inbox.start(update_id)
             try:
-                result = execute(row, workspace)
+                if row["callback_id"] and row["command"] == "_decision":
+                    decision, token = json.loads(row["arguments"])
+                    proposal = inbox.consume(row["user_id"], token)
+                    if proposal is None:
+                        raise UserError("Confirmation expired or already used. Request a fresh preview.")
+                    result = (months.apply(proposal, queue_states) if decision == "confirm"
+                              else {"text": "Cancelled. No changes made."})
+                else:
+                    result = execute(row, workspace)
+                    if "proposal" in result:
+                        result["token"] = inbox.propose(row["user_id"], result.pop("proposal"))
                 execution_status = "failed" if result.get("failed") else "completed"
                 if result.get("failed"):
                     error = "Command rejected"
-            except (subprocess.SubprocessError, OSError, ValueError) as exc:
+            except UserError as exc:
+                result = {"text": str(exc)}
+                execution_status, error = "failed", "Request rejected"
+            except (subprocess.SubprocessError, OSError, ValueError, DatabaseError) as exc:
                 error = type(exc).__name__
                 execution_status = "failed"
                 result = {"text": "The local command timed out or failed."}

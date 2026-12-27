@@ -158,9 +158,22 @@ def archive_block(block_id, config):
             shutil.copyfile(source, partial)
         if checksum(partial) != digest:
             raise ValueError('Copy checksum mismatch')
+        # Keep the previous inode until PostgreSQL commits the replacement.
+        # Both paths live on the archive filesystem. No second large copy.
+        previous = target.with_name('.'+target.name+'.previous')
+        if target.is_symlink() or previous.is_symlink():
+            raise ValueError('Unsafe archive path')
+        if target.exists() and not previous.exists():
+            os.link(target, previous)
         os.replace(partial, target)
-        with connect() as conn:
-            record_output(conn, block_id, target, digest, event)
+        try:
+            with connect() as conn:
+                record_output(conn, block_id, target, digest, event)
+        except Exception:
+            if previous.exists():
+                os.replace(previous, target)
+            raise
+        previous.unlink(missing_ok=True)
         print(f'VALIDATED: {target}\nSHA256: {digest}', flush=True)
     except Exception as exc:
         partial.unlink(missing_ok=True)

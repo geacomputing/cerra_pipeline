@@ -13,7 +13,7 @@ Run a single Python process periodically on the front node. Each invocation fetc
    install -m 600 telegram_controller/.env.example telegram_controller/.env
    ```
 
-   Edit `telegram_controller/.env` and set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_USER_ID` (the numeric Telegram user ID, not the handle). The dispatcher requires a private regular file owned by the account running it. It reads only those keys and passes neither credential to command subprocesses. Keep the existing CERRA PostgreSQL settings and `.pgpass` available, or supply libpq connection overrides in the systemd user service environment. A PostgreSQL role with SELECT privileges on CERRA is sufficient.
+   Edit `telegram_controller/.env` and set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_USER_ID` (the numeric Telegram user ID, not the handle). The dispatcher requires a private regular file owned by the account running it. It reads only those keys and passes neither credential to command subprocesses. Keep the existing CERRA PostgreSQL settings and `.pgpass` available, or supply libpq connection overrides in the systemd user service environment. Read-only views need SELECT. Confirming queue changes also requires INSERT, UPDATE and DELETE on blocks, INSERT on pipeline_events and USAGE on their ID sequences.
 
 3. Open the bot in a private chat, send `/ping`, and run a single manual pass:
 
@@ -70,3 +70,21 @@ Run the focused tests from the repository root:
 ```bash
 ~/venvs/cerra-telegram/bin/python -m unittest discover -s telegram_controller -v
 ```
+
+
+## Manage months
+
+Use /queue to group registered periods by status or /calendar 2026 for a single year.
+Supply an inclusive month, year or range to a change command.
+
+| Example | Effect after confirmation |
+| --- | --- |
+| `/add 2025` | Register missing months or restore months withdrawn with /remove. |
+| `/remove 2025-03 2025-06` | Delete untouched pending rows. Withdraw attempted waiting or failed runs using a hold, keeping their files and history. |
+| `/reprocess 2026-04` | Queue an existing completed or failed run again with the same block ID. |
+
+All three commands accept YYYY, YYYY-MM or two endpoints. The preview lists skipped periods. Confirm or cancel within five minutes from the authorized private chat. Each button is single use. A stale selection needs a new preview. Changes do not start or stop scheduling. When scheduling is active, the next dispatcher check can pick up confirmed work.
+
+Add and reprocess check CDS calendar coverage, including the preceding day needed for midnight. A file count in the preview indicates presence only. The worker checks GRIB contents, fetches missing data and retries after a bad input. It validates the replacement and checks its checksum before publishing. The prior output digest is recorded in pipeline_events. Queue commands never delete source or output files, touch historical archive folders, or cancel active Slurm jobs.
+
+For database tests set CERRA_QUEUE_TEST_DSN to an isolated PostgreSQL database with the CERRA tables in public and permission to create temporary test schemas. Run `python -m unittest discover` in this directory. The bot tests use a fake Telegram API.

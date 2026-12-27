@@ -13,6 +13,7 @@ import textwrap
 
 import cerra_db as db
 import monitors
+import months
 from formatting import duration, label, progress_bar, size
 
 
@@ -23,6 +24,7 @@ def command(handler, description, *arguments, timeout=8):
 
 MENU = [
     ("📌 Start here", "start status transfers errors"),
+    ("📆 Manage months", "queue calendar add remove reprocess"),
     ("📅 Queue", "progress jobs stages dispatch_status"),
     ("📁 Files", "downloads download footprint getfile"),
     ("⏯ Scheduling", "dispatch_start dispatch_stop"),
@@ -45,7 +47,8 @@ def scheduler_summary():
 
 
 def help_text():
-    sections = ["Use /start for the queue and /status for live details.",
+    sections = ["Month examples · /add 2026-03 · /remove 2025 · /reprocess 2025-01 2025-12",
+                "Use /start for the queue and /status for live details.",
                 "Pausing stops new submissions. Running jobs can finish."]
     for title, names in MENU:
         lines = [f"<b>{title}</b>"]
@@ -69,6 +72,7 @@ def coverage(blocks):
 
 def progress():
     blocks, _, _ = db.snapshot()
+    blocks = [r for r in blocks if r["hold_reason"] != months.REMOVED]
     return {"text": "📊 <b>Data coverage</b>\n" + coverage(blocks), "html": True}
 
 
@@ -139,6 +143,7 @@ def block_card(row, state, details, transfer=None):
 
 def overview(details=False):
     blocks, outputs, _ = db.snapshot()
+    blocks = [r for r in blocks if r["hold_reason"] != months.REMOVED]
     queue = queue_states() if any(row["slurm_job_id"] for row in blocks) else {}
     sections = [scheduler_summary(), f"📊 <b>CERRA  ·  {'Status' if details else 'Overview'}</b>\n{coverage(blocks)}"]
     transfers, sampled = monitors.block_transfers() if details else ({}, None)
@@ -379,7 +384,21 @@ def report():
     return {"document": "report", "name": "cerra-report.pdf"}
 
 
+def manage(action, *args):
+    if action in months.ACTIONS:
+        result = months.preview(action, list(args), queue_states())
+    else:
+        result = months.show(args[0] if args else None, queue_states())
+    result["text"] += "\n\n" + scheduler_summary()
+    return result
+
+
 COMMANDS = {
+    "queue": command(lambda: manage("queue"), "Registered months by status"),
+    "calendar": command(lambda year: manage("calendar",year), "Coverage for a year", "YYYY"),
+    "add": command(lambda *args: manage("add",*args), "Preview new months", "YYYY-MM", "[END]", timeout=15),
+    "remove": command(lambda *args: manage("remove",*args), "Withdraw waiting months and keep files", "YYYY-MM", "[END]", timeout=15),
+    "reprocess": command(lambda *args: manage("reprocess",*args), "Rebuild completed or failed months", "YYYY-MM", "[END]", timeout=15),
     "start": command(overview, "Queue, scheduling and validated files"),
     "help": command(help_text, "List commands and arguments"),
     "ping": command(lambda: "Pong", "Check connectivity"),
@@ -415,7 +434,7 @@ def execute(name, arguments):
         raise db.UserError("This executor is unavailable.")
     if name == "bars" and len(arguments) == 1:
         return monitors.bars(arguments[0])
-    if len(arguments) != len(spec["arguments"]):
+    if name not in months.ACTIONS and len(arguments) != len(spec["arguments"]):
         usage = " ".join((f"/{name}", *spec["arguments"]))
         raise db.UserError(f"Usage: {usage}")
     result = spec["handler"](*arguments)
