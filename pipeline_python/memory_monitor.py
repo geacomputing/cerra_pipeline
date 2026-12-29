@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 
 MIB = 1024**2
 REPORT_NAME = 'memory_report.json'
+SCHEMA_VERSION = 2
 
 
 def utc_now():
@@ -162,6 +163,53 @@ def atomic_json(path, data):
             name.unlink(missing_ok=True)
 
 
+def block_key(block_id, start_date, end_date):
+    # The database may be recreated and issue the same ID for a different month.
+    return f'{block_id}:{start_date}:{end_date}'
+
+
+def invalid_constant(value):
+    raise ValueError(f'invalid JSON constant: {value}')
+
+
+def load_report(path):
+    if not path.exists():
+        return {'schema_version': SCHEMA_VERSION, 'blocks': {}}
+    data = json.loads(path.read_text(), parse_constant=invalid_constant)
+    if (not isinstance(data, dict) or type(data.get('schema_version')) is not int
+            or data['schema_version'] not in (1, SCHEMA_VERSION)
+            or not isinstance(data.get('blocks'), dict)):
+        raise ValueError('unsupported memory report format')
+
+    legacy = data['schema_version'] == 1
+    blocks = {}
+    for key, block in data['blocks'].items():
+        if (not isinstance(block, dict)
+                or not isinstance(block.get('start_date'), str)
+                or not isinstance(block.get('end_date'), str)
+                or not isinstance(block.get('attempts'), dict)):
+            raise ValueError(f'invalid memory report block: {key}')
+        block_id = key if legacy else block.get('block_id')
+        if not isinstance(block_id, str):
+            raise ValueError(f'invalid memory report block ID: {key}')
+        identity = block_key(block_id, block['start_date'], block['end_date'])
+        if (not legacy and key != identity) or identity in blocks:
+            raise ValueError(f'inconsistent memory report block identity: {key}')
+        for attempt, record in block['attempts'].items():
+            if (not isinstance(record, dict)
+                    or not isinstance(record.get('measurement'), str)
+                    or 'peak_used_mib' not in record
+                    or (record['peak_used_mib'] is not None
+                        and (type(record['peak_used_mib']) is not int
+                             or record['peak_used_mib'] < 0))):
+                raise ValueError(f'invalid memory report attempt: {key}/{attempt}')
+        blocks[identity] = {**block, 'block_id': block_id}
+
+    # Migrate only in memory. Malformed files are never overwritten, and a valid
+    # report will be written atomically on the next recorded job.
+    return {**data, 'schema_version': SCHEMA_VERSION, 'blocks': blocks}
+
+
 class MemoryMonitor:
     """One bounded JSON report; update only on a new MiB peak or status change."""
 
@@ -211,13 +259,11 @@ class MemoryMonitor:
 
     def __enter__(self):
         try:
-            self.data = (json.loads(self.path.read_text()) if self.path.exists()
-                         else {'schema_version': 1, 'blocks': {}})
-            if (not isinstance(self.data, dict) or self.data.get('schema_version') != 1
-                    or not isinstance(self.data.get('blocks'), dict)):
-                raise ValueError('unsupported memory report format')
-            block = self.data['blocks'].setdefault(self.block_id, {
-                'start_date': self.start_date, 'end_date': self.end_date, 'attempts': {}})
+            self.data = load_report(self.path)
+            key = block_key(self.block_id, self.start_date, self.end_date)
+            block = self.data['blocks'].setdefault(key, {
+                'block_id': self.block_id, 'start_date': self.start_date,
+                'end_date': self.end_date, 'attempts': {}})
             attempt = self.job_id or f'manual-{utc_now()}'
             # Keep distinct retries; do not silently erase a higher saved peak for a repeated job ID.
             self.record = block['attempts'].setdefault(attempt, {

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, MagicMock, patch
 
-from memory_monitor import MIB, MemoryMonitor, job_cgroup, requested_mib
+from memory_monitor import MIB, MemoryMonitor, block_key, job_cgroup, requested_mib
 
 CONFIG = {'slurm': {'memory': '16G'}}
 
@@ -50,19 +50,22 @@ class MemoryMonitorTests(unittest.TestCase):
             with patch('memory_monitor.os.environ', {'SLURM_MEM_PER_NODE':'32768'}), \
                  patch('memory_monitor.make_reader', return_value=(lambda: 5 * MIB + 1, 'test')):
                 with MemoryMonitor(path, CONFIG, 1, '11', '2026-04-01', '2026-04-30'):
-                    self.assertEqual(json.loads(path.read_text())['blocks']['1']['attempts']['11']['status'], 'running')
+                    self.assertEqual(json.loads(path.read_text())['blocks']['1:2026-04-01:2026-04-30']['attempts']['11']['status'], 'running')
                 with self.assertRaises(RuntimeError):
                     with MemoryMonitor(path, CONFIG, 1, '12', '2026-04-01', '2026-04-30'):
                         raise RuntimeError('mock processing failure')
                 with MemoryMonitor(path, CONFIG, 2, '13', '2026-05-01', '2026-05-31'):
                     pass
             data = json.loads(path.read_text())['blocks']
-            self.assertEqual(set(data), {'1', '2'})
-            self.assertEqual(data['1']['attempts']['11']['peak_used_mib'], 6)
-            self.assertEqual(data['1']['attempts']['11']['requested_mib'], 32768)
-            self.assertEqual(data['1']['attempts']['11']['status'], 'completed')
-            self.assertEqual(data['1']['attempts']['12']['status'], 'failed')
-            self.assertEqual(data['2']['attempts']['13']['status'], 'completed')
+            first = '1:2026-04-01:2026-04-30'
+            second = '2:2026-05-01:2026-05-31'
+            self.assertEqual(set(data), {first, second})
+            self.assertEqual(data[first]['block_id'], '1')
+            self.assertEqual(data[first]['attempts']['11']['peak_used_mib'], 6)
+            self.assertEqual(data[first]['attempts']['11']['requested_mib'], 32768)
+            self.assertEqual(data[first]['attempts']['11']['status'], 'completed')
+            self.assertEqual(data[first]['attempts']['12']['status'], 'failed')
+            self.assertEqual(data[second]['attempts']['13']['status'], 'completed')
 
     def test_peak_saved_during_job_and_never_decreases(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -73,13 +76,13 @@ class MemoryMonitorTests(unittest.TestCase):
                     current[0] = 4 * MIB
                     deadline = time.monotonic() + 2
                     while time.monotonic() < deadline:
-                        record = json.loads(path.read_text())['blocks']['1']['attempts']['11']
+                        record = json.loads(path.read_text())['blocks']['1:a:b']['attempts']['11']
                         if record['peak_used_mib'] == 4:
                             break
                         time.sleep(.02)
                     self.assertEqual(record['peak_used_mib'], 4)
                     current[0] = 2 * MIB
-            self.assertEqual(json.loads(path.read_text())['blocks']['1']['attempts']['11']['peak_used_mib'], 4)
+            self.assertEqual(json.loads(path.read_text())['blocks']['1:a:b']['attempts']['11']['peak_used_mib'], 4)
 
     def test_unavailable_measurement_is_null(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -87,7 +90,7 @@ class MemoryMonitorTests(unittest.TestCase):
             with patch('memory_monitor.make_reader', return_value=(lambda: None, 'test')):
                 with MemoryMonitor(path, CONFIG, 1, '11', 'a', 'b'):
                     pass
-            self.assertIsNone(json.loads(path.read_text())['blocks']['1']['attempts']['11']['peak_used_mib'])
+            self.assertIsNone(json.loads(path.read_text())['blocks']['1:a:b']['attempts']['11']['peak_used_mib'])
 
     def test_corrupt_report_does_not_overwrite_or_block(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -97,6 +100,74 @@ class MemoryMonitorTests(unittest.TestCase):
                 with MemoryMonitor(path, CONFIG, 1, '11', 'a', 'b'):
                     pass
             self.assertEqual(path.read_text(), 'broken')
+
+    def test_reused_database_id_does_not_mix_months(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'memory_report.json')
+            with patch('memory_monitor.make_reader', return_value=(lambda: 5 * MIB, 'test')):
+                # Even a reused Slurm ID cannot mix the attempts of separate date ranges.
+                with MemoryMonitor(path, CONFIG, 1, '11', '2026-04-01', '2026-04-30'):
+                    pass
+                with MemoryMonitor(path, CONFIG, 1, '11', '2026-05-01', '2026-05-31'):
+                    pass
+            data = json.loads(path.read_text())
+            self.assertEqual(data['schema_version'], 2)
+            self.assertEqual(len(data['blocks']), 2)
+            for start, end in (('2026-04-01', '2026-04-30'),
+                               ('2026-05-01', '2026-05-31')):
+                block = data['blocks'][block_key('1', start, end)]
+                self.assertEqual((block['block_id'], block['start_date'], block['end_date']),
+                                 ('1', start, end))
+                self.assertEqual(block['attempts']['11']['status'], 'completed')
+
+    def test_migrate_v1_while_preserving_attempts_and_peak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, 'memory_report.json')
+            old_record = {'job_id': '11', 'requested_mib': 16384, 'request_source': 'config',
+                          'peak_used_mib': 17, 'peak_observed_at_utc': '2026-04-05T00:00:00Z',
+                          'measurement': 'test', 'status': 'completed',
+                          'started_at_utc': '2026-04-04T00:00:00Z',
+                          'finished_at_utc': '2026-04-06T00:00:00Z'}
+            old_block = {'start_date': '2026-04-01', 'end_date': '2026-04-30',
+                         'attempts': {'11': old_record}}
+            path.write_text(json.dumps({'schema_version': 1, 'blocks': {'1': old_block}}))
+            with patch('memory_monitor.make_reader', return_value=(lambda: 4 * MIB, 'test')):
+                with MemoryMonitor(path, CONFIG, 1, '12', '2026-05-01', '2026-05-31'):
+                    pass
+                data = json.loads(path.read_text())
+                self.assertEqual(data['schema_version'], 2)
+                april = data['blocks']['1:2026-04-01:2026-04-30']
+                self.assertEqual(april, {**old_block, 'block_id': '1'})
+                self.assertEqual(data['blocks']['1:2026-05-01:2026-05-31']['attempts']['12']['peak_used_mib'], 4)
+                # Re-enter the original attempt at a smaller observation: never lower the peak.
+                with MemoryMonitor(path, CONFIG, 1, '11', '2026-04-01', '2026-04-30'):
+                    pass
+            april = json.loads(path.read_text())['blocks']['1:2026-04-01:2026-04-30']
+            self.assertEqual(april['attempts']['11']['peak_used_mib'], 17)
+
+    def test_malformed_nested_reports_are_preserved_and_do_not_block(self):
+        good_block = {'start_date': 'a', 'end_date': 'b', 'attempts': {}}
+        malformed = [
+            {'schema_version': 1, 'blocks': {'1': None}},
+            {'schema_version': 1, 'blocks': {'1': {**good_block, 'attempts': []}}},
+            {'schema_version': 1, 'blocks': {'1': {**good_block, 'attempts': {'11': None}}}},
+            {'schema_version': 1, 'blocks': {'1': {**good_block, 'attempts': {
+                '11': {'measurement': 'test', 'peak_used_mib': 'bad'}}}}},
+            {'schema_version': 2, 'blocks': {'1:a:b': good_block}},
+            {'schema_version': 2, 'blocks': {'wrong': {**good_block, 'block_id': '1'}}},
+            {'schema_version': 99, 'blocks': {}},
+        ]
+        for data in malformed:
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder, 'memory_report.json')
+                original = json.dumps(data)
+                path.write_text(original)
+                with patch('memory_monitor.make_reader', return_value=(lambda: MIB, 'test')), \
+                     patch('sys.stderr') as stderr:
+                    with MemoryMonitor(path, CONFIG, 1, '11', 'a', 'b') as monitor:
+                        self.assertIsNone(monitor.record)
+                    self.assertTrue(stderr.write.called)
+                self.assertEqual(path.read_text(), original)
 
     def test_pipeline_entrypoint_records_block(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -133,7 +204,7 @@ class MemoryMonitorTests(unittest.TestCase):
                 pipeline.run_pipeline(7, config)
             for stage in stages.values():
                 stage.assert_called_once()
-            record = json.loads((root/'logs'/'memory_report.json').read_text())['blocks']['7']['attempts']['123']
+            record = json.loads((root/'logs'/'memory_report.json').read_text())['blocks']['7:2026-04-01:2026-04-30']['attempts']['123']
             self.assertEqual((record['requested_mib'], record['peak_used_mib'], record['status']),
                              (32768, 7, 'completed'))
 
