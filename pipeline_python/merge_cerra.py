@@ -14,6 +14,7 @@ from database import connect, start_step, complete_step, fail_step, update_block
 from download_cerra import requests
 from process_cerra import open_remap
 from native_grid import check_grid
+from field_metadata import UNITS, STATE_TIME, FLUX_TIME, native_unit
 
 CONFIG = Path(__file__).resolve().parents[1] / 'config.json'
 
@@ -56,6 +57,8 @@ def verify_grib(path, req, config, reference=None):
     import eccodes as ec
     # Translate CDS names into the short names expected in decoded GRIB messages.
     flux = {grib_names(config)[variable] for variable in config['cds']['accumulated_variables']}
+    outputs = {grib_names(config)[variable]: output for variable, output in
+               {**config['cds']['state_variables'], **config['cds']['accumulated_variables']}.items()}
     if reference is not None:
         reference.begin(path, config)
     seen = set()
@@ -77,6 +80,8 @@ def verify_grib(path, req, config, reference=None):
                     if name in flux and (ec.codes_get(g, 'stepType') != 'accum' or int(ec.codes_get(g, 'startStep')) != 0):
                         raise ValueError(f'{context}: not cumulative from forecast origin')
                     key = (name, ref, lead)
+                    if name in outputs:
+                        native_unit(outputs[name], ec.codes_get(g, 'units'))
                     if key in seen:
                         raise GRIBInventoryError(f'{context}: duplicate GRIB message')
                     if name in PARAMETERS.values():
@@ -176,8 +181,11 @@ def merge_block(block_id, config, dry_run=False):
             if not np.array_equal(ds.time.values.astype('datetime64[ns]'),times):
                 raise ValueError(f'CDO time axis differs from GRIB: {key}')
             # Keep the existing output aliases.
-            groups[kind].append(ds.rename({native: output for native, output in output_names.items()
-                                           if native in ds}))
+            renamed = ds.rename({native: output for native, output in output_names.items()
+                                 if native in ds})
+            for name in renamed.data_vars:
+                native_unit(name, renamed[name].attrs.get('units'))
+            groups[kind].append(renamed)
         state = list(cds['state_variables'].values()); flux = list(cds['accumulated_variables'].values())
         names = state
         an = checked_concat([ds[names] for ds in groups['analysis']])
@@ -194,16 +202,13 @@ def merge_block(block_id, config, dry_run=False):
             # At lead 1 the cumulative amount starts at zero; otherwise subtract previous lead.
             rate = xr.where(a.time.dt.hour % 3 == 1,a,a-a.shift(time=1))/p['accumulation_interval_seconds']
             rate.attrs = dict(a.attrs)
-            units = {'tp':'m s-1','eva':'m s-1','ewss':'N m-2','nsss':'N m-2'}
-            native = a.attrs.get('units','')
-            if v in ('tp','eva'):
-                if native in ('kg m-2','kg m**-2','kg/m^2'): units[v]='kg m-2 s-1'
-                elif native not in ('m','m of water equivalent'): raise ValueError(f'Unexpected units for {v}: {native}')
-            rate.attrs.update(units=units.get(v,'W m-2'),time_convention='end of hourly accumulation interval')
+            rate.attrs.update(units=UNITS[v], **FLUX_TIME)
             if v in HOURLY_METADATA:
                 # Replace GRIB accumulation and grid-basis metadata with hourly stress metadata.
                 rate.attrs = dict(HOURLY_METADATA[v])
             result[v] = rate.sel(time=result.time)
+        for v in state:
+            result[v].attrs.update(STATE_TIME)
         if HOURLY_METADATA.keys() & set(flux):
             result.attrs.update(PROVENANCE)
         # Build the full hourly grid through the last day’s 23:00 UTC timestamp.
@@ -213,6 +218,7 @@ def merge_block(block_id, config, dry_run=False):
         # Write an intermediate file and reopen it before making it available for publication.
         partial = target.with_suffix('.part.nc')
         result.attrs['source_grid'] = opened[0].attrs['source_grid']
+        result.time.attrs['timezone'] = 'UTC'
         for field in result.data_vars.values():
             field.encoding.pop('grid_mapping', None)
             field.attrs['grid_mapping'] = mapping
