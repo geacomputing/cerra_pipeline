@@ -80,6 +80,7 @@ def output_paths(config, block_id, start, end):
 
 def validation_signature(config):
     scientific_settings = [config[name] for name in ('cds', 'domain', 'processing')]
+    scientific_settings.append('full-grid-reference-v1')
     if OUTPUT_NAMES.intersection(config['cds']['accumulated_variables'].values()):
         scientific_settings.append(PROVENANCE)
     return hashlib.sha256(json.dumps(scientific_settings, sort_keys=True).encode()).hexdigest()
@@ -121,7 +122,7 @@ def verify_block(block_id, config, reference=None):
             for _, key, req in requests(config, start, end):
                 verify_grib(download_folder(config, block_id)/(key+'.grib'), req, config, reference)
         digest = inspect_file(source, config, start, end)
-        with xr.open_dataset(source, decode_coords='all') as ds:
+        with xr.open_dataset(source, decode_coords='all', cache=False) as ds:
             reference.check(ds, datetime.combine(start, datetime.min.time()), config)
             check_direction(ds)
         with connect() as conn:
