@@ -152,6 +152,7 @@ def download_block(block_id, config):
                 raise
             if source == partial:
                 partial.replace(target)
+                reference.relocate(partial, target)
                 metadata_path(partial).unlink(missing_ok=True)
             record_complete(block_id, key, target)
             complete_step(event)

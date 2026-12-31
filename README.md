@@ -94,9 +94,13 @@ Version 2 uses `tisnmf` as native X and `tisemf` as native Y before rotating to 
 | --- | --- |
 | Every GRIB message | Variable, cycle, lead, valid time, accumulation origin, inventory completeness, duplicates and grid consistency |
 | Every output field | Units, dimensions, coordinates, hourly coverage, finite values and physical bounds for state variables |
-| All 16 variables, every hour | Independent comparison with 35 raw GRIB locations. The reference derives orientation from neighbouring grid points and differences raw stress before rotating. |
+| All 16 variables, every hour | Independent comparison with raw GRIB at every cropped grid point. The reference derives orientation from neighbouring grid points and differences raw stress before rotating. |
 | Open-water direction | At least 100 qualifying point-hours in 33–34° N, 20–34.5° E. At least 95% must agree within 20° for mean wind speed ≥5 m/s and stress magnitude >0.01 N/m². |
+| Source units and time | Check GRIB and cropped NetCDF units before conversion. Distinguish instantaneous states from hourly means ending at the UTC timestamp. |
+| Adjacent archives | Reject overlaps and check neighbouring grids, units, timestamps and interval conventions. Older files may omit interval metadata if nothing contradicts the expected convention. Missing neighbours are checked when published. |
 | Archive | SHA-256 verification before atomic publication and again before cleanup |
+
+The full-grid comparison indexes GRIB byte offsets during inventory and reads daily output slices, pairing stress components. Allow for additional decoding and I/O.
 
 The [scientific checks](pipeline_python/scientific_checks.py) use a regional control area. Review it before changing the domain. During [reprocessing](pipeline_python/validate_cerra.py), the previous file remains available until its replacement passes validation. A database recording failure triggers restoration of the previous file.
 
@@ -135,3 +139,7 @@ python -m unittest discover -s pipeline_python
 ```
 
 The [Telegram test guide](telegram_controller/README.md#tests) describes the optional PostgreSQL integration tests.
+
+## Memory report
+
+The pipeline maintains one compact `logs/memory_report.json` with monthly block IDs, dates and job attempts. For each attempt it records the requested RAM and observed peak in MiB, measurement method, UTC observation time and outcome. When available, the Linux Slurm job cgroup's peak includes the job's processes, including CDO, and memory charged by the kernel (which may include file cache). Otherwise it records a sampled cgroup value or the summed RSS of the pipeline process tree, explicitly labelled. The latter is an estimate, may count shared pages more than once, and does not include unrelated Slurm steps. The report is atomically updated on a new peak; an abruptly killed/OOM job may retain status running and its last observation rather than the final peak. No new dependencies, database changes or launch options are required. The report is not rotated by the existing log rotation. Schema version 2 identifies each block by the combination `block_id:start_date:end_date`, not by database ID alone: a database reset can therefore reuse an ID without mixing different months. Existing valid version 1 reports are migrated atomically on the next write, preserving all recorded attempts and peaks. Already-misattributed attempts cannot be reconstructed from version 1 alone. Malformed or unknown reports are left untouched with a warning; monitoring is skipped, but scientific processing continues.

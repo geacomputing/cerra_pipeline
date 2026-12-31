@@ -203,8 +203,10 @@ class ReplacementTests(unittest.TestCase):
                   patch.object(validation, 'output_paths', return_value=(source, target)),
                   patch.object(validation, 'validated_digest', return_value=validation.checksum(source)),
                   patch.object(validation, 'start_step'), patch.object(validation, 'fail_step'),
+                  patch.object(validation, 'check_neighbors') as neighbors,
                   patch.object(validation, 'record_output', side_effect=RuntimeError('commit failed'))):
                 with self.assertRaisesRegex(RuntimeError, 'commit failed'):
                     validation.archive_block(1, {})
+                neighbors.assert_called_once_with(target.with_suffix('.part.nc'), target, {}, START, END)
             self.assertEqual(target.read_bytes(), b'old')
             self.assertEqual(source.read_bytes(), b'new')
