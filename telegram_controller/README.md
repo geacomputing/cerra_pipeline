@@ -46,6 +46,8 @@ A rebuild preserves processing history and records the previous archive digest. 
 | How much is complete? | `/progress`, `/queue`, `/calendar YYYY` |
 | Is the download moving? | `/transfers`, `/timeline`, `/bars`, `/bars PAGE` |
 | Which files are involved? | `/downloads`, `/download NAME`, `/getfile NAME` |
+| What GPU memory did Slurm record? | `/vram` shows JSON for up to five recent CERRA jobs in seven days. Values are per-step `gres/gpumem` peaks in Slurm units. An empty map means no measurement. |
+| How much system RAM did jobs use? | `/ram` downloads the current `memory_report.json` after the first monitored job starts. |
 | What failed or took longest? | `/errors`, `/stages`, `/report` |
 | How much storage is in use? | `/growth`, `/footprint` |
 | When will scheduling run? | `/dispatch_status`, `/dispatch_start`, `/dispatch_stop` |

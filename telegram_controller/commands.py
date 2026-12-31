@@ -20,6 +20,7 @@ import textwrap
 import cerra_db as db
 import monitors
 import months
+from memory_monitor import REPORT_NAME
 from formatting import duration, label, progress_bar, size
 
 
@@ -31,7 +32,7 @@ def command(handler, description, *arguments, timeout=8):
 MENU = [
     ("📌 Start here", "start status transfers errors"),
     ("📆 Manage months", "queue calendar add remove reprocess"),
-    ("📅 Queue", "progress jobs stages dispatch_status"),
+    ("📅 Queue", "progress jobs vram ram stages dispatch_status"),
     ("📁 Files", "downloads download footprint getfile"),
     ("⏯ Scheduling", "dispatch_start dispatch_stop"),
     ("More", "help dashboard cerra timeline bars growth report config time ping"),
@@ -211,6 +212,58 @@ def jobs():
                      f"{label(state)}  ·  {escape(location[:120])}")
     return {"text": "⚙️ <b>Slurm jobs · up to 25</b>\n\n" +
             ("\n\n".join(cards) or "No current Slurm jobs."), "html": True}
+
+
+def vram():
+    """Show Slurm GPU high-water marks without confusing virtual memory with VRAM."""
+    try:
+        result = subprocess.run(
+            ["sacct", "-nP", "-u", getpass.getuser(), "--name=cerra_pipeline",
+             "-S", "now-7days", "-o", "JobID,JobName,State,TRESUsageInMax"],
+            check=True, capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise db.UserError("Slurm accounting is unavailable. Try /vram again later.") from exc
+    jobs = {}
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        step, name, state, usage = line.split("|", 3)
+        job = step.partition(".")[0]
+        if name == "cerra_pipeline" and step == job:
+            jobs[job] = {"job": job, "state": state, "peak_gpu_memory_by_step": {}}
+        if job in jobs:
+            for item in usage.split(","):
+                key, _, value = item.partition("=")
+                if key == "gres/gpumem" and value:
+                    jobs[job]["peak_gpu_memory_by_step"][step] = value
+    recent = list(reversed(list(jobs.values())[-5:]))
+    report = {"source": "Slurm sacct TRESUsageInMax", "window_days": 7, "jobs": recent}
+    if not any(j["peak_gpu_memory_by_step"] for j in recent):
+        report["note"] = ("No GPU memory reported for these jobs." if recent else "No recent CERRA jobs.")
+    report["system_ram"] = "/ram"
+    return json.dumps(report, indent=2)
+
+
+def ram():
+    paths = db.configuration()["paths"]
+    source = db.ROOT / paths["root"] / paths["logs"] / REPORT_NAME
+    try:
+        with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            content = stream.read(db.UPLOAD_LIMIT + 1)
+        if len(content) > db.UPLOAD_LIMIT:
+            return "The RAM report exceeds the Telegram upload limit."
+        report = json.loads(content)
+        if not isinstance(report, dict) or not isinstance(report.get("blocks"), dict):
+            raise ValueError("Invalid memory report")
+    except FileNotFoundError:
+        return "No RAM report yet. The next monitored CERRA job will create memory_report.json."
+    except (OSError, ValueError) as exc:
+        raise db.UserError("The RAM report is unreadable or invalid.") from exc
+    # The dispatcher runs this handler in a private per-command directory.
+    with open(REPORT_NAME, "xb") as snapshot:
+        snapshot.write(content)
+    return {"document": "ram", "name": REPORT_NAME}
 
 
 def dispatch_status():
@@ -427,6 +480,8 @@ COMMANDS = {
     "footprint": command(footprint, "Show CERRA storage use", timeout=20),
     "config": command(config, "Show allowed pipeline settings"),
     "getfile": command(getfile, "Retrieve a completed archive by basename", "NAME"),
+    "vram": command(vram, "GPU memory peaks from Slurm (JSON, last 5 jobs in 7 days)"),
+    "ram": command(ram, "Download the system RAM report (JSON)"),
     "report": command(report, "Generate a pipeline PDF report", timeout=15),
     "dashboard": command(dashboard, "Open the interactive CERRA dashboard"),
 }

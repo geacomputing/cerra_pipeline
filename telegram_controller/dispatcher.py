@@ -152,7 +152,7 @@ def deliver(api, row, result, workspace):
         if document == "archive":
             with completed_file(filename) as stream:
                 content = stream.read(UPLOAD_LIMIT + 1)
-        elif document == "report" and filename == "cerra-report.pdf":
+        elif (document, filename) in {("report", "cerra-report.pdf"), ("ram", "memory_report.json")}:
             with (workspace / filename).open("rb") as stream:
                 content = stream.read(UPLOAD_LIMIT + 1)
         else:
